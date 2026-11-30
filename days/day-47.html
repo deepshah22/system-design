@@ -1,0 +1,1183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Day 47: Design WhatsApp / a Chat System | System Design Mastery</title>
+  <meta name="description" content="Yesterday a tweet fanned out to the whole world. Today we deliver a single message to one person — reliably, in order, with the little grey and blue ticks everyone recognises. 'Design WhatsApp' is a different shape of problem from Twitter: it's write-heavy, two-way, real-time, and it must never lose a message even when the recipient's phone is off. Three ideas carry the whole design. First, the persistent connection: the server has to push to you, so every online phone holds a long-lived WebSocket to a gateway server. Second, routing by presence: when Alice (on gateway 3) messages Bob (on gateway 17), a presence registry — a live map of who is connected where — tells the system which server holds Bob's socket. Third, persist-then-forward: every message is written to Bob's inbox FIRST, then delivery is attempted, so an offline Bob loses nothing — his messages wait in the inbox and a push notification wakes his phone. You'll run two live widgets — a delivery-and-receipts state machine where you flip Bob offline and watch messages queue then flush on reconnect, and a switchboard router that looks up recipients in a presence registry and routes across gateway servers — plus three Excalidraw-style diagrams, the three-ticks model (sent, delivered, read), message ordering, presence, group chat, and how WhatsApp really did it with a handful of engineers." />
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { display:flex; align-items:center; gap:.5rem; font-size:.8rem; color:var(--text-muted); margin-bottom:1.5rem; }
+    .breadcrumb a { color: var(--text-muted); } .breadcrumb a:hover { color: var(--accent-light); }
+    .breadcrumb-sep { opacity: .4; }
+    .day-meta { display:flex; align-items:center; gap:.75rem; margin-bottom:1.25rem; flex-wrap:wrap; }
+    .meta-pill { display:inline-flex; align-items:center; gap:.35rem; font-size:.75rem; font-weight:600; color:var(--text-muted); background:var(--bg-card); border:1px solid var(--border); padding:.25rem .65rem; border-radius:20px; }
+    .day-hero h1 { font-size: clamp(1.7rem, 4vw, 2.8rem); margin-bottom: 1rem; }
+    .day-hero .lead { font-size: 1.1rem; color: var(--text-secondary); max-width: 700px; margin-bottom: 1.75rem; }
+    .day-hero-actions { display:flex; gap:.75rem; flex-wrap:wrap; }
+    .page-layout { display:grid; grid-template-columns: 220px 1fr; gap:3rem; align-items:start; margin-top:2.5rem; }
+    @media (max-width: 900px) { .page-layout { grid-template-columns: 1fr; } .toc-sidebar { display:none; } }
+    .toc-sidebar { position: sticky; top: 80px; }
+    .toc-title { font-size:.7rem; font-weight:700; text-transform:uppercase; letter-spacing:.08em; color:var(--text-muted); margin-bottom:.75rem; }
+    .toc a { display:block; font-size:.8rem; color:var(--text-muted); padding:.3rem 0; border-left:2px solid transparent; padding-left:.75rem; text-decoration:none; transition:all .15s; }
+    .toc a:hover, .toc a.active { color: var(--accent-light); border-left-color: var(--accent); }
+    section { margin-bottom: 2.75rem; }
+    section h2 { font-size: 1.5rem; margin-bottom: 1rem; }
+    section h3 { font-size: 1.1rem; margin: 1.25rem 0 .6rem; }
+    section p, section li { color: var(--text-secondary); line-height: 1.75; }
+    .algo-table { width:100%; border-collapse: collapse; margin: 1rem 0; font-size: .88rem; }
+    .algo-table th, .algo-table td { border:1px solid var(--border); padding:.6rem .8rem; text-align:left; vertical-align:top; }
+    .algo-table th { background: var(--bg-secondary); }
+    .algo-table code { white-space: nowrap; }
+    .page-nav { display:flex; justify-content:space-between; padding-top:2rem; border-top:1px solid var(--border); font-size:.9rem; gap:1rem; }
+    .page-nav a { color: var(--accent); text-decoration:none; font-weight:600; }
+    .coming-soon-link { opacity: .5; pointer-events: none; }
+    .diagram-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; margin: 1rem 0; overflow-x:auto; }
+    .diagram-box svg { display:block; margin: 0 auto; }
+    .flow-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.25rem 1.5rem; margin: 1rem 0; }
+    .flow-step { display:flex; gap:.75rem; align-items:flex-start; padding:.6rem 0; border-bottom:1px dashed var(--border); }
+    .flow-step:last-child { border-bottom:none; }
+    .flow-step strong { color: var(--text-primary); }
+    .flow-step > span.n { font-weight:800; color: var(--accent-light); min-width:1.6rem; font-family:'JetBrains Mono',monospace; }
+    .pillar-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:1rem; margin:1rem 0 1.5rem; }
+    .pillar-card { background: var(--bg-card); border:1px solid var(--border); border-left-width:4px; border-radius: var(--radius); padding:1rem 1.2rem; }
+    .pillar-card.conf { border-left-color:#38bdf8; } .pillar-card.integ { border-left-color:#a78bfa; } .pillar-card.avail { border-left-color:#22c55e; } .pillar-card.amber { border-left-color:#fbbf24; }
+    .pillar-card h4 { margin:0 0 .4rem; font-size:1.02rem; display:flex; align-items:center; gap:.4rem; }
+    .pillar-card.conf h4 { color:#7dd3fc; } .pillar-card.integ h4 { color:#c4b5fd; } .pillar-card.avail h4 { color:#86efac; } .pillar-card.amber h4 { color:#fcd34d; }
+    .pillar-card p { margin:.25rem 0; font-size:.83rem; }
+    .code-label { font-size:.68rem; text-transform:uppercase; letter-spacing:.06em; color:var(--text-muted); margin:1rem 0 .1rem; font-weight:700; }
+    .mode-toggle { display:inline-flex; gap:.4rem; background:var(--bg-secondary); padding:.3rem; border-radius:10px; margin-bottom:1.1rem; border:1px solid var(--border); flex-wrap:wrap; }
+    .mode-toggle button { border:none; background:transparent; color:var(--text-muted); font-weight:700; font-size:.82rem; padding:.45rem .9rem; border-radius:7px; cursor:pointer; transition:all .15s; }
+    .mode-toggle button.active { background: var(--accent); color:#fff; }
+    .sim-panel { display:none; } .sim-panel.active { display:block; }
+    .q-status { text-align:center; font-weight:700; font-size:.88rem; padding:.55rem 1rem; border-radius: var(--radius); margin:.75rem 0 1rem; line-height:1.6; }
+    .q-status.ok { background:#22c55e18; color:#22c55e; border:1px solid #22c55e55; }
+    .q-status.warn { background:#f59e0b18; color:#fbbf24; border:1px solid #f59e0b55; }
+    .q-status.bad { background:#fb718518; color:#fb7185; border:1px solid #fb718555; }
+    .q-status.info { background:#38bdf818; color:#7dd3fc; border:1px solid #38bdf855; }
+    .sim-controls { display:flex; gap:.6rem; flex-wrap:wrap; align-items:center; margin:.5rem 0 1rem; }
+    .stat-row { display:flex; gap:.6rem; flex-wrap:wrap; margin:.9rem 0; }
+    .stat-chip { flex:1; min-width:110px; background:var(--bg-card); border:1px solid var(--border); border-radius:var(--radius); padding:.6rem .8rem; text-align:center; }
+    .stat-chip .sv { font-size:1.2rem; font-weight:800; color:var(--text-primary); font-family:'JetBrains Mono',monospace; }
+    .stat-chip .sv.good { color:#86efac; } .stat-chip .sv.warn { color:#fbbf24; } .stat-chip .sv.blue { color:#7dd3fc; } .stat-chip .sv.bad { color:#fca5a5; } .stat-chip .sv.violet { color:#c4b5fd; }
+    .stat-chip .sl { font-size:.65rem; text-transform:uppercase; letter-spacing:.04em; color:var(--text-muted); margin-top:.2rem; }
+    .rule-box { background:var(--bg-secondary); border:1px solid var(--border); border-radius:var(--radius); padding:.9rem 1.1rem; margin:1rem 0; font-size:.84rem; }
+    .rule-box code { font-family:'JetBrains Mono',monospace; color:#7dd3fc; }
+    .nrw-btns { display:flex; gap:.4rem; flex-wrap:wrap; margin:.35rem 0; align-items:center; }
+    .nrw-btns button { border:1.5px solid var(--border); background:var(--bg-card); color:var(--text-secondary); font-weight:800; font-size:.82rem; min-width:40px; padding:.4rem .7rem; border-radius:8px; cursor:pointer; transition:all .12s; }
+    .nrw-btns button.active { background:var(--accent); border-color:var(--accent); color:#fff; }
+    .kv-field-label { font-size:.72rem; text-transform:uppercase; letter-spacing:.05em; color:var(--text-muted); font-weight:700; margin-top:.6rem; }
+    .diagram-caption { font-size:.76rem; color:var(--text-muted); text-align:center; margin-top:.3rem; }
+    /* ── chat / delivery widget ────────────────────────────────── */
+    .phone-head { display:flex; align-items:center; gap:.6rem; justify-content:space-between; background:#0b1120; border:1.5px solid var(--border); border-bottom:none; border-radius:12px 12px 0 0; padding:.6rem .9rem; }
+    .phone-head .who { display:flex; align-items:center; gap:.5rem; font-weight:800; color:#e2e8f0; font-size:.9rem; }
+    .phone-head .who .av { width:28px; height:28px; border-radius:50%; background:#1e293b; display:flex; align-items:center; justify-content:center; font-size:.9rem; }
+    .pres-dot { font-size:.7rem; font-weight:700; }
+    .pres-dot.on { color:#86efac; } .pres-dot.off { color:#94a3b8; }
+    .chat-thread { background:#0b1120; border:1.5px solid var(--border); border-radius:0 0 12px 12px; padding:.8rem; min-height:170px; max-height:300px; overflow-y:auto; display:flex; flex-direction:column; gap:.5rem; }
+    .msg { max-width:80%; padding:.45rem .7rem; border-radius:12px; font-size:.84rem; line-height:1.4; position:relative; }
+    .msg.out { align-self:flex-end; background:#065f46; color:#e8fff6; border-bottom-right-radius:4px; }
+    .msg.in  { align-self:flex-start; background:#1e293b; color:#e2e8f0; border-bottom-left-radius:4px; }
+    .msg .ticks { font-size:.72rem; margin-left:.4rem; font-weight:800; }
+    .msg .ticks.sending { color:#94a3b8; }
+    .msg .ticks.sent { color:#9fb3c8; }
+    .msg .ticks.delivered { color:#9fb3c8; }
+    .msg .ticks.read { color:#38bdf8; }
+    .msg .ticks.queued { color:#fbbf24; }
+    .msg-pop { animation: msgpop .35s ease; }
+    @keyframes msgpop { 0%{ transform:translateY(8px); opacity:0; } 100%{ transform:none; opacity:1; } }
+    .tick-legend { display:flex; gap:.9rem; flex-wrap:wrap; font-size:.72rem; color:#94a3b8; margin:.6rem 0; }
+    .tick-legend b { font-family:inherit; }
+    .toggle-pill { display:inline-flex; align-items:center; gap:.5rem; border:1.5px solid var(--border); border-radius:20px; padding:.35rem .8rem; cursor:pointer; font-size:.8rem; font-weight:700; background:var(--bg-card); color:var(--text-secondary); transition:all .15s; }
+    .toggle-pill.on { background:#22c55e18; border-color:#22c55e66; color:#86efac; }
+    .toggle-pill.off { background:#64748b18; border-color:#64748b66; color:#94a3b8; }
+    /* ── switchboard widget ────────────────────────────────────── */
+    .sb-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:.6rem; margin:.7rem 0; }
+    .gw-box { background:#0b1120; border:1.5px solid var(--border); border-radius:10px; padding:.6rem .7rem; transition:all .2s; }
+    .gw-box.hot { border-color:#38bdf8; box-shadow:0 0 0 2px #38bdf855; }
+    .gw-box .gwt { font-family:'JetBrains Mono',monospace; font-weight:800; font-size:.78rem; color:#7dd3fc; margin-bottom:.35rem; display:flex; justify-content:space-between; }
+    .conn-chip { display:flex; align-items:center; gap:.35rem; font-size:.78rem; padding:.22rem .4rem; border-radius:6px; margin:.2rem 0; background:#1e293b; color:#cbd5e1; }
+    .conn-chip.sender { background:#065f4633; border:1px solid #22c55e66; }
+    .conn-chip.recipient { background:#38bdf822; border:1px solid #38bdf866; }
+    .conn-chip .plug { font-size:.72rem; }
+    .reg-table { width:100%; border-collapse:collapse; font-size:.78rem; margin:.5rem 0; }
+    .reg-table th, .reg-table td { border:1px solid var(--border); padding:.32rem .5rem; text-align:left; font-family:'JetBrains Mono',monospace; }
+    .reg-table th { background:var(--bg-secondary); font-size:.68rem; letter-spacing:.04em; text-transform:uppercase; }
+    .reg-table td.off { color:#fca5a5; }
+    .reg-table td.on { color:#86efac; }
+    .route-out { display:flex; flex-direction:column; gap:.35rem; margin:.6rem 0; }
+    .route-line { font-size:.8rem; padding:.4rem .6rem; border-radius:8px; border:1px solid var(--border); background:var(--bg-card); }
+    .route-line.good { border-color:#22c55e66; background:#22c55e12; color:#86efac; }
+    .route-line.wait { border-color:#f59e0b66; background:#f59e0b12; color:#fcd34d; }
+    .picker-row { display:flex; gap:.5rem; flex-wrap:wrap; align-items:center; margin:.3rem 0; }
+    .picker-row .lbl { font-size:.72rem; text-transform:uppercase; letter-spacing:.05em; color:var(--text-muted); font-weight:700; min-width:72px; }
+  </style>
+</head>
+<body>
+
+<nav class="nav">
+  <div class="container nav-inner">
+    <a href="../index.html" class="nav-logo"><span class="nav-logo-icon">⚙</span> System Design Mastery</a>
+    <div class="nav-center">
+      <div class="nav-progress-bar"><div class="nav-progress-fill"></div></div>
+      <span class="nav-progress-label">0/90 days</span>
+    </div>
+    <div class="nav-actions"><a href="../index.html" class="btn btn-ghost btn-sm">← All Days</a></div>
+  </div>
+</nav>
+
+<div class="day-hero">
+  <div class="container">
+    <div class="breadcrumb">
+      <a href="../index.html">Home</a><span class="breadcrumb-sep">/</span>
+      <a href="../index.html#phases">Phase 2: Intermediate Systems</a><span class="breadcrumb-sep">/</span>
+      <span>Day 47</span>
+    </div>
+    <div class="day-meta">
+      <span class="meta-pill">📅 Day 47 of 90</span>
+      <span class="meta-pill">⏱ ~40 min read</span>
+      <span class="meta-pill">📗 Phase 2 — Intermediate Systems</span>
+      <span class="meta-pill">🗂 Week 7 — Classic System Designs</span>
+    </div>
+    <h1>Design a Chat System<br><span style="color:var(--accent)">Persist, Then Forward</span></h1>
+    <p class="lead">
+      Yesterday a tweet fanned out to the whole world. Today we do the opposite: deliver a single message to <em>one</em> person — reliably, in order, with the
+      little grey and blue ticks everyone recognises. “Design WhatsApp” is a completely different shape of problem from Twitter: it's <strong>write-heavy</strong>,
+      <strong>two-way</strong>, <strong>real-time</strong>, and it must <strong>never lose a message</strong> even when the recipient's phone is switched off.
+      Three ideas carry the whole design. First, the <strong>persistent connection</strong> — the server has to <em>push</em> to you, so every online phone holds a
+      long-lived WebSocket to a gateway server. Second, <strong>routing by presence</strong> — when Alice (on gateway 3) messages Bob (on gateway 17), a
+      <strong>presence registry</strong> tells the system which server holds Bob's socket. Third, <strong>persist-then-forward</strong> — every message is written
+      to Bob's inbox <em>first</em>, then delivery is attempted, so an offline Bob loses nothing. You'll run two live widgets — flip Bob offline and watch messages
+      queue then flush on reconnect, and route a message across gateway servers through a presence registry — and meet the three-ticks model that lives on your
+      phone right now.
+    </p>
+    <div class="day-hero-actions">
+      <button id="mark-complete-btn" class="btn btn-primary">Mark as Complete</button>
+      <a href="#practice" class="btn btn-ghost">Practice Questions</a>
+    </div>
+  </div>
+</div>
+
+<div class="container">
+  <div class="page-layout">
+
+    <aside class="toc-sidebar">
+      <nav class="toc">
+        <div class="toc-title">On this page</div>
+        <a href="#anchor">Visual Anchor</a>
+        <a href="#story">The Story</a>
+        <a href="#model">Mental Model</a>
+        <a href="#sim">Try It Yourself</a>
+        <a href="#why">Why This Problem Exists</a>
+        <a href="#design">The Design, Step by Step</a>
+        <a href="#core">The Heart: Persist, Then Forward</a>
+        <a href="#ticks">The Three Ticks &amp; Ordering</a>
+        <a href="#scale">Presence, Groups &amp; Scaling</a>
+        <a href="#tradeoffs">The Hard Parts</a>
+        <a href="#palace">Memory Palace</a>
+        <a href="#graph">Connections</a>
+        <a href="#mistakes">Common Mistakes</a>
+        <a href="#recall">Active Recall</a>
+        <a href="#realworld">Real-World Engineering</a>
+        <a href="#flashcards">Flashcards</a>
+        <a href="#practice">Memory Test</a>
+        <a href="#takeaway">Takeaway</a>
+      </nav>
+    </aside>
+
+    <main>
+
+      <section id="anchor">
+        <h2>Visual Memory Anchor</h2>
+        <div class="anchor-card">
+          <div class="anchor-emoji">🔌 ☎️ 📬 ✓✓</div>
+          <div class="anchor-text">
+            <h4>Picture this</h4>
+            <p>Picture an old-fashioned <strong>telephone switchboard room</strong>. Along one wall is a board full of <strong>jacks</strong>, and every person who
+            is currently online has a single glowing <strong>cable plugged into one jack</strong> — that cable is their live connection to the system. In the
+            middle sits an <strong>operator</strong> with a <strong>ledger</strong> that says, line by line, <em>which jack each person is plugged into right
+            now</em>: “Bob → jack 17.” That ledger is the <strong>presence registry</strong>.</p>
+            <p>Alice speaks into her cable: “a message for Bob.” Here's the move that makes the whole thing reliable — the operator does <strong>not</strong>
+            immediately shout down Bob's line. First she <strong>writes the message into Bob's pigeonhole</strong> (📬), a little mailbox on the wall that belongs
+            only to Bob. The note is now <em>safe</em> — even if Bob's cable is unplugged, it will be there when he comes back. <em>Then</em> she glances at the
+            ledger, finds Bob is on jack 17, and <strong>patches the note straight through</strong> to his earpiece.</p>
+            <p>And a little <strong>receipt</strong> travels back up Alice's cable as it goes: one grey tick (✓) the instant the operator files it in the pigeonhole
+            (“we've got it”), two grey ticks (✓✓) when it reaches Bob's earpiece (“delivered”), and the two ticks turn <strong>blue</strong> when Bob actually
+            lifts the earpiece and listens (“read”). If Bob's cable is unplugged, the note simply waits in his pigeonhole, and the operator sends a runner to knock
+            on his door (a <strong>push notification</strong>); the moment Bob plugs back in, she hands him everything that piled up. Hold that whole picture:
+            <strong>jacks (live connections), a ledger (who's on which jack), pigeonholes (write first, never lose it), and a travelling receipt (the ticks).</strong>
+            That switchboard room <em>is</em> a chat system.</p>
+          </div>
+        </div>
+
+        <div class="diagram-box">
+          <svg id="anchor-diagram" width="880" height="470" viewBox="0 0 880 470"></svg>
+          <div class="diagram-caption">The switchboard room: write the note into the pigeonhole first (never lost), look up which jack the recipient is on, patch it through — and a receipt travels back.</div>
+        </div>
+      </section>
+
+      <section id="story">
+        <h2>The Story</h2>
+        <div class="story-box">
+          <p>
+            <span class="story-character">Maya</span> was asked to “design WhatsApp” in an interview, and she started the obvious way: a <code>messages</code>
+            table, and the recipient's app <strong>polling</strong> the server every couple of seconds — “any new messages for me?” It worked on her laptop. Then
+            the interviewer pushed: a hundred million users, each phone asking “anything new?” every two seconds, almost always getting back “nope.” That's a
+            firehose of pointless requests, and <em>still</em> every message arrives up to two seconds late. Polling is the wrong tool: you can be fast or cheap,
+            never both (she'd learned this exact lesson on <strong>Day&nbsp;20</strong>).
+          </p>
+          <p>
+            So Maya flipped it. Instead of the phone asking, the <strong>server pushes</strong> — every online phone holds a long-lived <strong>WebSocket</strong>
+            to a <strong>gateway server</strong>, a cable left permanently off the hook. Now a message can be delivered the instant it arrives, with no polling. But
+            a new problem appeared immediately: Alice's phone is connected to gateway server #3, and Bob's is connected to gateway #17. When gateway #3 receives
+            Alice's message for Bob, <em>it has no idea where Bob is.</em> It can't deliver what it can't find.
+          </p>
+          <p>
+            The fix was a <strong>presence registry</strong> — a fast, shared map (Redis) of <code>user → which gateway holds their connection</code>, updated
+            every time someone connects or disconnects. Gateway #3 looks Bob up, finds “gateway #17,” forwards the message there, and #17 pushes it down Bob's
+            socket. The “message on server 1 never reaches server 2's user” bug from Day&nbsp;20 — solved properly.
+          </p>
+          <p>
+            Then the interviewer asked the question that separates a toy from a real chat app: <em>“What if Bob's phone is off?”</em> Maya's breakthrough was the
+            order of operations. <strong>Persist, then forward.</strong> Every message is <strong>written to Bob's inbox first</strong> — durably, before anyone
+            tries to deliver it. Only then does the system attempt the push. If Bob is offline, the message simply <strong>waits in his inbox</strong>, a push
+            notification nudges his phone, and when he reconnects he <strong>pulls everything that queued up</strong>. Nothing is ever lost, because delivery is
+            never the thing that keeps the message safe — the inbox is. Wrap <strong>ordering</strong> (a per-conversation sequence so messages can't shuffle) and
+            the <strong>three ticks</strong> (sent, delivered, read — each one an acknowledgement travelling back) around that core, and Maya had, in essence,
+            rebuilt WhatsApp.
+          </p>
+        </div>
+      </section>
+
+      <section id="model">
+        <div class="model-card">
+          <div class="model-label">What should stay in your head</div>
+          <div class="model-statement">A chat system rests on three moves. <strong>(1) Persistent connections:</strong> because the server must <em>push</em>, every
+          online device holds a long-lived <strong>WebSocket</strong> to a stateful <strong>gateway/connection server</strong> — no polling. <strong>(2) Route by
+          presence:</strong> sender and recipient sit on different gateways, so a <strong>presence registry</strong> (<code>user → gateway</code>, in Redis) tells
+          the system which server holds the recipient's socket; the message is forwarded there and pushed down. <strong>(3) Persist, then forward:</strong> every
+          message is written to the recipient's <strong>inbox first</strong> (a write-heavy store like Cassandra, keyed by conversation), and only <em>then</em> is
+          delivery attempted — so an offline recipient loses nothing: the message waits, a <strong>push notification</strong> wakes the phone, and on reconnect the
+          client <strong>pulls the queued messages</strong>. Ordering comes from a <strong>per-conversation sequence number</strong> (or sortable message IDs), and
+          the <strong>three ticks</strong> — sent (✓, reached the server/persisted), delivered (✓✓, reached the device), read (✓✓ blue, opened) — are just
+          <strong>acknowledgements travelling back</strong> up the chain. Groups are a small, targeted fan-out into each member's inbox. One-line test: <em>write
+          the message to the inbox first, find the recipient's connection in the registry, push it, and let an ACK carry the receipt back.</em></div>
+        </div>
+      </section>
+
+      <section id="sim">
+        <h2>Try It Yourself — Deliver a Message, Then Route One Across Servers</h2>
+        <div class="sim-box">
+          <p>Two working demos for the two ideas that make chat <em>chat</em>. In <strong>Delivery &amp; Receipts</strong> you send messages and watch the ticks
+          evolve — then flip Bob <strong>offline</strong> and see messages queue in his inbox and flush the instant he reconnects. In <strong>Switchboard
+          Router</strong> you pick a sender and recipient sitting on different gateway servers and watch the <strong>presence registry</strong> find the right
+          server to deliver to — including a group fan-out and an offline miss.</p>
+
+          <div class="mode-toggle" id="mode-toggle">
+            <button data-mode="chat" class="active">💬 Delivery &amp; Receipts</button>
+            <button data-mode="route">🔌 Switchboard Router</button>
+          </div>
+
+          <!-- CHAT PANEL -->
+          <div class="sim-panel active" id="panel-chat">
+            <p style="font-size:.85rem;">Send a message to Bob. Watch the ticks climb: <strong>✓ sent</strong> (persisted to Bob's inbox on the server) →
+            <strong>✓✓ delivered</strong> (reached Bob's phone) → <strong class="" style="color:#38bdf8">✓✓ read</strong> (Bob opened the chat). Now toggle Bob
+            <strong>offline</strong> and send a few — they stick at <strong>✓ sent</strong> and queue in his inbox. Toggle him back online and watch them all flush
+            and deliver.</p>
+
+            <div class="picker-row" style="margin:.6rem 0;">
+              <span class="lbl">Bob is…</span>
+              <span class="toggle-pill on" id="bob-toggle">🟢 Online (connected)</span>
+              <span style="font-size:.76rem;color:#94a3b8;">← tap to flip Bob offline / online</span>
+            </div>
+
+            <div class="phone-head">
+              <span class="who"><span class="av">🧑‍🦱</span> Bob <span class="pres-dot on" id="bob-pres">online</span></span>
+              <span style="font-size:.72rem;color:#94a3b8;" id="inbox-note">inbox: 0 waiting</span>
+            </div>
+            <div class="chat-thread" id="chat-thread"></div>
+
+            <div class="tick-legend">
+              <span><b style="color:#9fb3c8;">✓</b> sent (persisted)</span>
+              <span><b style="color:#9fb3c8;">✓✓</b> delivered (on device)</span>
+              <span><b style="color:#38bdf8;">✓✓</b> read (opened)</span>
+              <span><b style="color:#fbbf24;">🕐</b> queued (offline)</span>
+            </div>
+
+            <div class="stat-row">
+              <div class="stat-chip"><div class="sv" id="c-sent">0</div><div class="sl">sent</div></div>
+              <div class="stat-chip"><div class="sv good" id="c-delivered">0</div><div class="sl">delivered</div></div>
+              <div class="stat-chip"><div class="sv blue" id="c-read">0</div><div class="sl">read</div></div>
+              <div class="stat-chip"><div class="sv warn" id="c-queued">0</div><div class="sl">queued in inbox</div></div>
+            </div>
+
+            <div class="sim-controls">
+              <button class="btn btn-primary btn-sm" id="c-send">💬 Send a message</button>
+              <button class="btn btn-outline btn-sm" id="c-read-btn">👀 Bob opens the chat</button>
+              <button class="btn btn-outline btn-sm" id="c-reset">↺ Reset</button>
+            </div>
+            <div class="q-status info" id="c-status">Send a message to Bob and watch the ticks. Then flip him offline and send a few more.</div>
+          </div>
+
+          <!-- ROUTE PANEL -->
+          <div class="sim-panel" id="panel-route">
+            <p style="font-size:.85rem;">Six people, four gateway servers. Each <strong>online</strong> person holds a socket to exactly one gateway — the
+            <strong>presence registry</strong> below records who is where. Pick a <strong>sender</strong> and one or more <strong>recipients</strong>, then hit
+            <strong>Route</strong>: the sender's gateway looks each recipient up in the registry and forwards the message to the gateway holding their socket. A
+            recipient who is <strong>offline</strong> isn't in the registry → persist + push, delivered on reconnect.</p>
+
+            <div class="sb-grid" id="sb-grid"></div>
+
+            <div class="kv-field-label">Presence registry — <code>user → gateway</code> (Redis)</div>
+            <table class="reg-table" id="reg-table"></table>
+
+            <div class="picker-row">
+              <span class="lbl">Sender</span>
+              <div class="nrw-btns" id="sender-btns"></div>
+            </div>
+            <div class="picker-row">
+              <span class="lbl">Recipients</span>
+              <div class="nrw-btns" id="recip-btns"></div>
+            </div>
+
+            <div class="sim-controls">
+              <button class="btn btn-primary btn-sm" id="r-route">📨 Route message</button>
+              <button class="btn btn-outline btn-sm" id="r-group">👥 Message the whole group</button>
+              <button class="btn btn-outline btn-sm" id="r-reset">↺ Reset</button>
+            </div>
+            <div class="route-out" id="route-out"></div>
+            <div class="q-status info" id="r-status">Pick a sender and recipients, then route. Tap any person to flip them online/offline.</div>
+          </div>
+        </div>
+      </section>
+
+      <section id="why">
+        <h2>Why This Problem Exists</h2>
+        <p>Chat looks simple — “just send text” — but it quietly demands four things that a normal request/response web app never has to do all at once:</p>
+        <div class="pillar-grid">
+          <div class="pillar-card conf"><h4>📡 Real-time &amp; two-way</h4><p>The <em>server</em> must push to <em>you</em> the instant a message arrives — you
+          never asked for it. That rules out request/response and polling; you need a <strong>persistent connection</strong> (WebSocket, Day&nbsp;20).</p></div>
+          <div class="pillar-card integ"><h4>🎯 Targeted, not broadcast</h4><p>Unlike a tweet (one write, read by the world), a message goes to <strong>one person
+          or a small group</strong>. The hard part is <em>finding</em> that person's connection among thousands of servers.</p></div>
+          <div class="pillar-card avail"><h4>📦 Must never lose a message</h4><p>Phones go offline constantly — tunnels, dead batteries, airplane mode. A message
+          sent to an offline Bob still has to arrive <strong>eventually</strong>, in order. Delivery can't be the thing that keeps it safe.</p></div>
+          <div class="pillar-card amber"><h4>✓✓ Ordered + acknowledged</h4><p>Messages in a conversation must appear in a <strong>consistent order</strong>, and the
+          sender expects <strong>receipts</strong> — sent, delivered, read. Every one of those is state that has to travel back.</p></div>
+        </div>
+        <p>A naïve <code>messages</code> table plus polling fails on every count: it's slow <em>and</em> wasteful, it has no idea which server holds the recipient,
+        and it treats delivery as best-effort. The way out is to separate the two jobs a message needs done: <strong>being saved</strong> (so it's never lost) and
+        <strong>being delivered</strong> (so it arrives in real time). Save it first, deliver it second — that single ordering, plus a live map of who's connected
+        where, is what this whole problem is really about.</p>
+      </section>
+
+      <section id="design">
+        <h2>The Design, Step by Step</h2>
+        <p>Build it along the path a single message travels: from Alice's thumb to Bob's screen, and the receipt back.</p>
+
+        <h3>The pieces</h3>
+        <div class="view-legend" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:.6rem;margin:.8rem 0;">
+          <div class="view-chip vt" style="background:var(--bg-card);border:1px solid var(--border);border-left:3px solid #38bdf8;border-radius:8px;padding:.5rem .7rem;font-size:.78rem;"><b style="display:block;color:#e2e8f0;">🔌 Gateway / connection servers</b> Hold millions of long-lived WebSockets. Stateful: each knows which users are on <em>it</em>. (Day&nbsp;20)</div>
+          <div class="view-chip vs" style="background:var(--bg-card);border:1px solid var(--border);border-left:3px solid #a78bfa;border-radius:8px;padding:.5rem .7rem;font-size:.78rem;"><b style="display:block;color:#e2e8f0;">📒 Presence registry</b> <code>user → gateway</code>, in Redis (Day&nbsp;40). Updated on every connect/disconnect. This is how we <em>find</em> a recipient.</div>
+          <div class="view-chip vr" style="background:var(--bg-card);border:1px solid var(--border);border-left:3px solid #fbbf24;border-radius:8px;padding:.5rem .7rem;font-size:.78rem;"><b style="display:block;color:#e2e8f0;">🗄️ Message store / inbox</b> Write-heavy, keyed by conversation + sequence. The <em>system of record</em>; messages persist here first. (Cassandra, Day&nbsp;52)</div>
+          <div class="view-chip vc" style="background:var(--bg-card);border:1px solid var(--border);border-left:3px solid #22c55e;border-radius:8px;padding:.5rem .7rem;font-size:.78rem;"><b style="display:block;color:#e2e8f0;">🔔 Push service</b> APNs / FCM. When the recipient is offline, wake their phone so they reconnect and pull. (Day&nbsp;50)</div>
+        </div>
+
+        <h3>The flow — one message, end to end</h3>
+        <div class="flow-box">
+          <div class="flow-step"><span class="n">1</span><div>Alice's phone holds an open <strong>WebSocket</strong> to <strong>Gateway A</strong>. She sends
+          “hi Bob” over it. No new connection, no handshake — the cable is already up.</div></div>
+          <div class="flow-step"><span class="n">2</span><div>Gateway A hands it to the <strong>chat service</strong>, which <strong>writes the message to Bob's
+          inbox first</strong> (message store), stamped with a <strong>conversation sequence number</strong>. The moment that write succeeds, Alice gets back
+          <strong>✓ sent</strong>. The message is now <em>safe</em>.</div></div>
+          <div class="flow-step"><span class="n">3</span><div>The chat service looks Bob up in the <strong>presence registry</strong>. <em>Online</em> → it finds
+          “Bob is on <strong>Gateway B</strong>,” forwards the message there, and Gateway B pushes it down Bob's socket.</div></div>
+          <div class="flow-step"><span class="n">4</span><div>Bob's phone receives it and immediately sends a tiny <strong>delivery ACK</strong> back up the chain.
+          Alice's ticks become <strong>✓✓ delivered</strong>. When Bob actually opens the chat, his phone sends a <strong>read ACK</strong> → the ticks turn
+          <strong style="color:#38bdf8;">blue</strong>.</div></div>
+          <div class="flow-step"><span class="n">5</span><div><strong>Offline branch:</strong> if the registry says Bob isn't connected, the message simply
+          <strong>waits in his inbox</strong>. A <strong>push notification</strong> nudges his phone. When Bob reconnects, his client <strong>pulls all queued
+          messages</strong> (in order) and sends the delivery ACKs then.</div></div>
+        </div>
+
+        <div class="diagram-box">
+          <svg id="arch-diagram" width="880" height="540" viewBox="0 0 880 540"></svg>
+          <div class="diagram-caption">The message path: persist to the inbox first (✓), look up the recipient in the presence registry, forward to their gateway and push (✓✓) — or queue + push for an offline device.</div>
+        </div>
+
+        <div class="rule-box">
+          <strong>The core ordering:</strong> <code>persist → then forward</code>. The inbox is the system of record; the push is a best-effort optimisation on top.
+          If the push fails, nothing is lost — the message is already saved and will be pulled on reconnect. This is why a chat app feels magic even on a flaky
+          subway connection.
+        </div>
+      </section>
+
+      <section id="core">
+        <h2>The Heart: Persist, Then Forward</h2>
+        <p>Everything reliable about chat comes from refusing to treat <em>delivery</em> as the thing that keeps a message safe. Let's say it precisely.</p>
+        <p>A naïve design tries to <strong>deliver first</strong>: Alice's message is pushed straight at Bob, and only written down if that fails (or not at all).
+        The instant Bob is offline, or the push is dropped, or the server crashes mid-send, the message is <strong>gone</strong> — and neither Alice nor Bob knows.
+        A reliable design <strong>persists first</strong>: the message is durably written to Bob's inbox <em>before</em> any delivery is attempted, so delivery
+        becomes a retriable optimisation rather than a single point of loss.</p>
+
+        <table class="algo-table">
+          <tr><th>Step</th><th>Deliver-first (fragile)</th><th>Persist-then-forward (reliable)</th></tr>
+          <tr><td>Bob online</td><td>Push works → fine</td><td>Write inbox → push → ACK → ✓✓. Same speed, plus it's saved.</td></tr>
+          <tr><td>Bob offline</td><td><strong>Message lost</strong> (nowhere to push)</td><td>Sits in inbox; push notification sent; delivered on reconnect.</td></tr>
+          <tr><td>Push dropped mid-flight</td><td><strong>Lost silently</strong></td><td>No delivery ACK → retry; message still in inbox. Nothing lost.</td></tr>
+          <tr><td>Server crashes after “send”</td><td><strong>Lost</strong></td><td>Already persisted before ACK to sender, so it survives.</td></tr>
+          <tr><td>Sender's receipt</td><td>Can't honestly show ✓</td><td>✓ <em>means</em> “persisted” — a promise the system can keep.</td></tr>
+        </table>
+
+        <p>Notice what the ticks actually mean once you persist first. <strong>✓ (sent)</strong> is not “I threw it at the network and hoped” — it's “the message is
+        <em>durably saved</em> in the recipient's inbox; it will arrive.” That's a promise the system can honestly make, which is exactly why the single grey tick
+        shows up even when the recipient is on the moon. <strong>✓✓ (delivered)</strong> adds “and it has now reached their device.” The cost of this reliability is
+        that a message is written to durable storage on <em>every</em> send (chat is write-heavy — billions of tiny writes a day, which is why the store is a
+        partitioned, write-optimised one like Cassandra, not a single SQL box), and that the inbox must be cleaned up or capped over time. For a product where losing
+        a single “I'm outside” message is unacceptable, that's a trade you take every time.</p>
+      </section>
+
+      <section id="ticks">
+        <h2>The Three Ticks &amp; Message Ordering</h2>
+        <p>The two most visible parts of a chat app — the receipts and the fact that messages never shuffle — are both just small, disciplined pieces of state.</p>
+
+        <h3>The three ticks are three acknowledgements</h3>
+        <p>Each tick is an <strong>ACK travelling back</strong> toward the sender, triggered by a different event:</p>
+        <div class="diagram-box">
+          <svg id="ticks-diagram" width="880" height="330" viewBox="0 0 880 330"></svg>
+          <div class="diagram-caption">Each tick is an acknowledgement travelling back: ✓ when the server persists, ✓✓ when the device receives, blue when the human opens — with an offline detour that still ends in delivery.</div>
+        </div>
+        <ul>
+          <li><strong>✓ sent</strong> — the server has <strong>persisted</strong> the message to the inbox and ACKed the <em>sender</em>. (Not “delivered” — just
+          “safe.”)</li>
+          <li><strong>✓✓ delivered</strong> — the <strong>recipient's device</strong> received the message and sent a delivery ACK back. It's on Bob's phone, even
+          if he hasn't looked.</li>
+          <li><strong style="color:#38bdf8;">✓✓ read</strong> (blue) — Bob <strong>opened the conversation</strong>; his app sent a read ACK. (This is exactly the
+          receipt you can turn off in settings — it's an optional ACK.)</li>
+        </ul>
+
+        <h3>Ordering — a per-conversation sequence</h3>
+        <p>Messages must appear in the <em>same order</em> for everyone, even though they're sent from different phones with different clocks and arrive over
+        different network paths. You can't trust wall-clock timestamps (clock skew — Day&nbsp;35). The standard fix is a <strong>per-conversation sequence
+        number</strong>: when a message lands in a conversation, the chat service assigns it the next sequence value for <em>that conversation</em>, and clients sort
+        by it. (Sortable IDs like <strong>Snowflake</strong> from Day&nbsp;46 can play a similar role for rough global ordering.) The sequence also powers
+        <strong>“pull what I missed”</strong>: on reconnect, Bob's client says “I last saw sequence 412 — give me everything after,” and gets exactly the gap, in
+        order.</p>
+        <div class="rule-box">
+          <strong>Receipts &amp; order in one line:</strong> every tick is an <code>ACK</code> flowing back (persist → device → human); every message carries a
+          <code>per-conversation sequence</code> so clients sort consistently and can ask for <code>everything after seq N</code> on reconnect.
+        </div>
+      </section>
+
+      <section id="scale">
+        <h2>Presence, Groups &amp; Scaling</h2>
+        <p>Three more pieces turn the one-to-one core into a real product at a billion users.</p>
+
+        <h3>Presence — “online / last seen”</h3>
+        <p>The connection itself is the signal: while Bob's WebSocket is open and his <strong>heartbeats</strong> keep arriving, he's online; when the socket drops
+        and no heartbeat comes for a while, he's offline (“last seen 10:42”). The subtlety is <strong>fan-out</strong>: you must <em>not</em> broadcast every
+        person's online/offline flip to everyone — at scale that's a storm. You only push presence to the people who are <strong>currently looking at that person's
+        chat</strong> (a subscription), and otherwise let them fetch it on demand. Presence is best-effort and a little stale on purpose.</p>
+
+        <h3>Group chat — a small, targeted fan-out</h3>
+        <p>A group message is the same persist-then-forward, repeated per member: the chat service looks up the group's membership, and <strong>writes the message
+        into each member's inbox</strong>, then delivers to whoever's online (and queues for whoever isn't). It's a miniature version of yesterday's Twitter
+        fan-out — but <em>targeted</em> to a known, usually-small membership rather than broadcast to the world. Very large groups get the same “fan-out storm”
+        worry as a celebrity (Day&nbsp;45), handled with limits and batching.</p>
+
+        <div class="pillar-grid">
+          <div class="pillar-card conf"><h4>🔌 Connections are the bottleneck</h4><p>Millions of <strong>persistent</strong> sockets per gateway (the C10M
+          problem). Gateways are stateful → <strong>connection-aware load balancing</strong> and graceful reconnection (Day&nbsp;5, Day&nbsp;20).</p></div>
+          <div class="pillar-card avail"><h4>📏 Estimate first (Day&nbsp;30)</h4><p>Tens of billions of messages/day → hundreds of thousands of writes/sec, plus
+          <strong>millions of concurrent connections</strong>. Tiny messages, enormous volume — a write-heavy, connection-heavy system.</p></div>
+        </div>
+      </section>
+
+      <section id="tradeoffs">
+        <h2>The Hard Parts</h2>
+        <p>“Persist, then forward” is the clean 80%. These edges are where real chat-scale design lives.</p>
+
+        <h3>Exactly-once is a lie; dedupe instead</h3>
+        <p>Networks drop ACKs, so the sender retries — which means the <em>same</em> message can be delivered <strong>twice</strong>. You don't fight for true
+        exactly-once (it's effectively impossible end-to-end); you accept <strong>at-least-once</strong> delivery and make the client <strong>idempotent</strong>:
+        every message carries a unique id, and the receiver ignores an id it has already seen. At-least-once + dedupe = “feels exactly-once.” (This is the
+        idempotency idea you'll meet again as a first-class pattern later.)</p>
+
+        <h3>Stateful connections are expensive and fragile</h3>
+        <p>A gateway holding a million open sockets is a lot of state to lose when it restarts. Clients must <strong>reconnect automatically</strong> and
+        <strong>resync</strong> (“give me everything after seq N”), and a deploy can't just drop every connection at once. The presence registry must be updated
+        the instant a socket dies, or messages get routed to a gateway that no longer holds the recipient.</p>
+
+        <h3>Multi-device &amp; ordering across devices</h3>
+        <p>Bob reads on his phone <em>and</em> his laptop. Now a message must be delivered to (and ACKed from) <strong>every</strong> device, read state has to
+        sync across them, and ordering must be consistent on all of them. The inbox stops being “per user” and becomes “per user, fanned to each device,” each
+        tracking its own last-seen sequence.</p>
+
+        <h3>End-to-end encryption</h3>
+        <p>In an E2E-encrypted chat (WhatsApp uses the <strong>Signal protocol</strong>), the server routes <strong>ciphertext it cannot read</strong> — it moves
+        the sealed envelope without seeing the letter. Everything we designed still works, because routing, inboxes, and receipts operate on <strong>metadata</strong>
+        (who, when, which conversation, delivered/read), not message content. The keys live only on the devices; the server is a reliable, blind post office.</p>
+
+        <p style="margin-top:1rem;">The through-line: <code>persist → route by presence → forward → ACK back</code> is the skeleton; doing it with
+        <em>at-least-once + dedupe</em> delivery, <em>per-conversation sequencing</em>, <em>reconnect-and-resync</em> clients, <em>careful presence fan-out</em>,
+        and (optionally) <em>end-to-end encryption</em> is the craft. Get those right and a tiny “omw” reaches a phone in a tunnel, in order, with a receipt, and
+        never gets lost.</p>
+      </section>
+
+      <section id="palace">
+        <h2>Memory Palace</h2>
+        <p>We keep building the same house, room by room, so the whole course lives in one place you can walk through.</p>
+        <div class="flow-box">
+          <div class="palace-room"><span class="palace-icon">☎️</span><div><strong>From the Control Room to the Switchboard Room</strong>
+          — <span>You leave yesterday's broadcast <strong>control room</strong> (one story out to many boards) and step into the <strong>switchboard room</strong>.
+          Here it's the reverse: many private lines, and the job is to connect <em>one</em> caller to <em>one</em> other — a targeted delivery, not a broadcast.</span></div></div>
+          <div class="palace-room"><span class="palace-icon">📬</span><div><strong>The Pigeonholes (write first)</strong> —
+          <span>Against the wall, a pigeonhole for every person. The operator <strong>files the note first</strong>, always, before patching it through. If your
+          cable is unplugged, the note waits in your box — <strong>persist, then forward</strong>. Nothing is ever lost on the wall.</span></div></div>
+          <div class="palace-room"><span class="palace-icon">📒</span><div><strong>The Ledger &amp; the Receipt</strong> —
+          <span>The operator's <strong>ledger</strong> says which jack each person is on right now (the <strong>presence registry</strong>). As she patches a call
+          through, a little <strong>receipt</strong> runs back up your line — one tick filed, two ticks delivered, blue when they listen.</span></div></div>
+          <div class="palace-room"><span class="palace-icon">🚪</span><div><strong>The Door Ahead</strong> — <span>A signpost reads
+          <strong>Day 48: Design YouTube / a Video Platform</strong>. Today we moved tiny text messages with great care; next we move <em>enormous</em> files —
+          uploading, transcoding, and streaming video to millions, where the CDN (Day&nbsp;4) and object storage take center stage.</span></div></div>
+        </div>
+      </section>
+
+      <section id="graph">
+        <h2>Connection Graph</h2>
+        <div class="graph-row">
+          <span class="graph-node dim">Design: Twitter-like System (Day 46)</span><span class="graph-arrow">→</span>
+          <span class="graph-node">Design: Chat System (today)</span><span class="graph-arrow">→</span>
+          <span class="graph-node dim">Design: YouTube / Video (Day 48)</span>
+        </div>
+        <div class="graph-row" style="margin-top:.5rem;">
+          <span class="graph-node">Today builds on…</span><span class="graph-arrow">→</span>
+          <span class="graph-node dim">WebSockets &amp; SSE (Day 20)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Message Queues (Day 18)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Redis (Day 40)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Load Balancing (Day 5)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Ordering &amp; Causality (Day 35)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Snowflake IDs (Day 46)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Estimation (Day 30)</span>
+        </div>
+        <p>Today is the third <strong>Classic System Design</strong> of Week 7, and the deliberate inverse of Day&nbsp;46. Twitter was <strong>one write, many
+        reads</strong> (broadcast, read-heavy); chat is <strong>targeted delivery</strong> (write-heavy, two-way, real-time). The persistent connection is literally
+        the <strong>WebSocket from Day&nbsp;20</strong>, and the “message on server 1 never reaches server 2's user” problem we flagged there is solved here by the
+        <strong>presence registry</strong> (built on <strong>Redis, Day&nbsp;40</strong>). The offline inbox is a <strong>durable queue</strong> (the queueing ideas
+        of <strong>Day&nbsp;18</strong>), the write-heavy message store points forward to <strong>Cassandra (Day&nbsp;52)</strong>, and ordering leans on
+        <strong>sequence numbers / sortable IDs</strong> — a cousin of <strong>clocks &amp; causality (Day&nbsp;35)</strong> and the <strong>Snowflake ID
+        (Day&nbsp;46)</strong>. Stateful gateways need <strong>connection-aware load balancing (Day&nbsp;5)</strong>, offline wake-ups preview the
+        <strong>notification system (Day&nbsp;50)</strong>, and the at-least-once + dedupe delivery previews <strong>idempotency</strong> later in the course.</p>
+      </section>
+
+      <section id="mistakes">
+        <h2>Common Mistakes &amp; Misconceptions</h2>
+        <table class="algo-table">
+          <tr><th>The misconception</th><th>The reality</th></tr>
+          <tr><td>"The app should poll the server for new messages."</td><td>Polling is slow <em>and</em> wasteful. Chat needs the server to <strong>push</strong>
+          over a <strong>persistent WebSocket</strong> — the connection stays open so messages arrive instantly.</td></tr>
+          <tr><td>"Just push the message straight to the recipient."</td><td>If they're offline or the push drops, it's <strong>lost</strong>.
+          <strong>Persist to the inbox first</strong>, then forward — the inbox keeps it safe, delivery is a retriable optimisation.</td></tr>
+          <tr><td>"The sender's gateway can deliver to anyone directly."</td><td>Sender and recipient are usually on <strong>different gateways</strong>. You need a
+          <strong>presence registry</strong> (<code>user → gateway</code>) to find where the recipient's socket lives.</td></tr>
+          <tr><td>"✓ (one tick) means the message was delivered."</td><td>✓ means <strong>persisted/sent to the server</strong>. <strong>✓✓</strong> means it
+          reached the device; <strong>blue</strong> means the human opened it. Three different ACKs.</td></tr>
+          <tr><td>"Order messages by their timestamps."</td><td>Clocks drift (Day&nbsp;35) and paths differ. Use a <strong>per-conversation sequence
+          number</strong> so everyone sorts identically and can resync from the last seen seq.</td></tr>
+          <tr><td>"We need exactly-once delivery."</td><td>End-to-end exactly-once is effectively impossible. Use <strong>at-least-once + client dedupe</strong> on a
+          unique message id — it <em>feels</em> exactly-once.</td></tr>
+          <tr><td>"Broadcast everyone's online/offline status to everyone."</td><td>That's a fan-out storm. Push presence only to people <strong>viewing that
+          chat</strong>; otherwise fetch on demand. Presence is best-effort and slightly stale.</td></tr>
+        </table>
+      </section>
+
+      <section id="recall">
+        <h2>Active Recall</h2>
+        <div class="recall-box">
+          <div class="recall-q recall-toggle">❓ You're designing WhatsApp. (1) Your v1 polls the server and loses messages when phones go offline — what two
+          changes fix both problems? (2) Alice is on gateway #3 and Bob on gateway #17; how does Alice's message find Bob? (3) What do the one grey tick, two grey
+          ticks, and two blue ticks each actually mean? (click to reveal)</div>
+          <div class="recall-answer"><strong>(1) Persistent connection + persist-then-forward.</strong> Replace polling with a long-lived <strong>WebSocket</strong>
+          so the server pushes in real time (no firehose of “anything new?”). And <strong>write every message to the recipient's inbox first</strong>, before
+          attempting delivery — so an offline recipient loses nothing: the message waits, a push notification nudges them, and they pull it on reconnect.
+          <br><br><strong>(2) Via a presence registry.</strong> A fast shared map (Redis) of <code>user → gateway</code>, updated on every connect/disconnect.
+          Gateway #3 looks Bob up, finds “gateway #17,” forwards the message there, and #17 pushes it down Bob's socket. If Bob isn't in the registry, he's offline →
+          persist + push notification. <br><br><strong>(3) Three acknowledgements.</strong> <strong>✓</strong> = the server <em>persisted</em> the message (safe,
+          “sent”). <strong>✓✓</strong> = it reached the recipient's <em>device</em> (delivered). <strong>✓✓ blue</strong> = the recipient <em>opened</em> the chat
+          (read). Each is an ACK travelling back up the chain.</div>
+        </div>
+      </section>
+
+      <section id="realworld">
+        <h2>Real-World Engineering</h2>
+        <div class="realworld-grid">
+          <div class="realworld-card"><div class="rw-company">💚 WhatsApp</div><p>Famously served hundreds of millions of users with a tiny engineering team by
+          running <strong>Erlang</strong> on the gateway servers — a runtime built for millions of lightweight, concurrent connections. Messages are
+          <strong>stored until delivered</strong> then dropped from the server, delivery is <strong>store-and-forward</strong>, and everything is
+          <strong>end-to-end encrypted</strong> with the Signal protocol — the server routes ciphertext it can't read.</p></div>
+          <div class="realworld-card"><div class="rw-company">🔵 Facebook Messenger</div><p>Uses a persistent-connection gateway (historically <strong>MQTT</strong>,
+          a lightweight pub/sub protocol built for exactly this) so phones hold an efficient always-on connection. Messages persist in a write-optimised store; the
+          three ticks and typing/presence indicators ride the same connection.</p></div>
+          <div class="realworld-card"><div class="rw-company">🔐 Signal Protocol</div><p>The cryptographic engine behind WhatsApp, Signal, and Messenger's secret
+          chats. Keys live only on devices; the server is a <strong>blind relay</strong> that forwards sealed messages and metadata. Proof that the whole design
+          works on content the server never sees.</p></div>
+          <div class="realworld-card"><div class="rw-company">🎮 Slack &amp; Discord</div><p>Team/community chat at scale: clients hold a WebSocket to a
+          <strong>gateway</strong>, a presence/session service tracks who's connected where, and a fan-out layer pushes each message to the right sockets. Discord
+          has written publicly about storing trillions of messages in <strong>Cassandra/ScyllaDB</strong> — the write-heavy inbox in the wild.</p></div>
+        </div>
+      </section>
+
+      <section id="flashcards">
+        <h2>Flashcards (Spaced Repetition)</h2>
+        <div class="flashcard">
+          <div class="fc-q">Q: In one sentence, what are the three core moves of a chat system?</div>
+          <div class="fc-a">A: <strong>Persistent connections</strong> (every online device holds a WebSocket to a gateway, so the server can push),
+          <strong>route by presence</strong> (a <code>user → gateway</code> registry finds the recipient's socket), and <strong>persist-then-forward</strong>
+          (write the message to the recipient's inbox first, then deliver — so an offline recipient never loses it).</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: Why persist a message <em>before</em> trying to deliver it?</div>
+          <div class="fc-a">A: So delivery is never the thing that keeps it safe. If the recipient is offline, the push drops, or a server crashes, the message is
+          <strong>already in the inbox</strong> and will be pulled on reconnect. “✓ sent” can then honestly mean “durably persisted,” not “thrown at the network.”</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: Alice (gateway 3) messages Bob (gateway 17). How is Bob found?</div>
+          <div class="fc-a">A: A <strong>presence registry</strong> — a fast shared map (Redis) of <code>user → gateway</code>, updated on every connect/disconnect.
+          Gateway 3 looks Bob up, forwards to gateway 17, which pushes down Bob's socket. Not in the registry ⇒ offline ⇒ persist + push notification.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: What do ✓, ✓✓, and blue ✓✓ mean?</div>
+          <div class="fc-a">A: Three ACKs travelling back. <strong>✓</strong> = server <strong>persisted</strong> it (sent). <strong>✓✓</strong> = it reached the
+          recipient's <strong>device</strong> (delivered). <strong>Blue ✓✓</strong> = the recipient <strong>opened</strong> the chat (read).</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: How do you guarantee message order and “exactly-once” feel?</div>
+          <div class="fc-a">A: Order with a <strong>per-conversation sequence number</strong> (not wall-clock time), so clients sort identically and resync “everything
+          after seq N.” For dedupe, use <strong>at-least-once delivery + a unique message id</strong> the client ignores if already seen — at-least-once + dedupe
+          feels exactly-once.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+      </section>
+
+      <section id="practice">
+        <h2>Memory Test — Answer Without Looking Up</h2>
+        <ul class="memtest-list">
+          <li>Why can't a chat app use request/response polling? What replaces it, and what does that connection let the server do?</li>
+          <li>State “persist, then forward” and explain what breaks if you forward first.</li>
+          <li>Sender and recipient are on different gateway servers. Walk through how the message gets routed to the right one.</li>
+          <li>Lay out the three ticks (✓, ✓✓, blue) and say which event triggers each acknowledgement.</li>
+          <li>Why order messages by a per-conversation sequence number instead of timestamps? How does that help a client that was offline?</li>
+          <li>Why do chat systems choose at-least-once delivery over exactly-once, and how do they avoid showing duplicates?</li>
+          <li>Name two hard parts (stateful connections / multi-device / presence fan-out / E2E encryption) and how each is handled.</li>
+        </ul>
+      </section>
+
+      <section id="takeaway">
+        <div class="takeaway-box">
+          If you only remember one thing: <strong>a chat system is persist, then forward, over persistent connections, routed by presence.</strong> Every online
+          phone holds a long-lived <strong>WebSocket</strong> to a stateful gateway so the server can <em>push</em>. Every message is written to the recipient's
+          <strong>inbox first</strong> — so an offline recipient never loses it — and only then is delivery attempted, found via a <strong>presence registry</strong>
+          (<code>user → gateway</code>) and pushed down the recipient's socket, with a push notification waking an offline device so it can pull what queued. The
+          <strong>three ticks</strong> (sent = persisted, delivered = on device, read = opened) are just acknowledgements travelling back, and a
+          <strong>per-conversation sequence number</strong> keeps everyone's messages in the same order. Delivery is at-least-once with client dedupe so it
+          <em>feels</em> exactly-once, and the server can route <strong>ciphertext it never reads</strong> because routing works on metadata. Next,
+          <strong>Day 48 — Design YouTube / a Video Platform</strong>: from moving tiny, careful text to moving enormous files — upload, transcode, and stream video
+          to millions.
+        </div>
+      </section>
+
+      <div class="page-nav">
+        <a href="day-46.html">← Day 46: Design a Twitter-like System</a>
+        <a href="day-48.html" class="coming-soon-link">Day 48: Design YouTube / Video →</a>
+      </div>
+
+    </main>
+  </div>
+</div>
+
+<footer class="footer">
+  <div class="container footer-inner">
+    <span>System Design Mastery &copy; 2026</span>
+    <span>Day 47 of 90 — Design a Chat System</span>
+    <a href="../index.html">← Back to Course</a>
+  </div>
+</footer>
+
+<!-- Roughjs for Excalidraw-style diagrams -->
+<script src="https://unpkg.com/roughjs@4.6.6/bundled/rough.js"></script>
+<script src="../assets/progress.js"></script>
+<script src="../assets/lesson-interactive.js"></script>
+<script>
+(function(){
+  // ══════════════════════════════════════════════════════════════════════
+  //  INTERACTIVE DEMOS — a delivery-and-receipts state machine (with offline
+  //  queueing + reconnect flush), and a presence-registry switchboard router.
+  // ══════════════════════════════════════════════════════════════════════
+
+  // ── mode toggle ──────────────────────────────────────────────────────
+  Array.prototype.forEach.call(document.querySelectorAll('#mode-toggle button'), function(btn){
+    btn.addEventListener('click', function(){
+      var mode = btn.getAttribute('data-mode');
+      Array.prototype.forEach.call(document.querySelectorAll('#mode-toggle button'), function(b){
+        b.classList.toggle('active', b === btn);
+      });
+      document.getElementById('panel-chat').classList.toggle('active', mode === 'chat');
+      document.getElementById('panel-route').classList.toggle('active', mode === 'route');
+    });
+  });
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  WIDGET 1 — DELIVERY & RECEIPTS  (persist-then-forward state machine)
+  //  message states: sending → sent(✓, persisted) → delivered(✓✓) → read(blue)
+  //  offline: sent(✓) but queued; on reconnect → delivered → (read on open)
+  // ══════════════════════════════════════════════════════════════════════
+  var LINES = ['hey, you around? 👋','running 10 min late','grabbing coffee — want one?','omw now','outside, where are you?','call me when free'];
+  var messages = [];          // {id, text, state}
+  var bobOnline = true;
+  var msgSeq = 0;
+
+  function tickMarkup(state){
+    if (state === 'sending') return '<span class="ticks sending">🕐</span>';
+    if (state === 'queued')  return '<span class="ticks queued">🕐</span>';
+    if (state === 'sent')    return '<span class="ticks sent">✓</span>';
+    if (state === 'delivered') return '<span class="ticks delivered">✓✓</span>';
+    if (state === 'read')    return '<span class="ticks read">✓✓</span>';
+    return '';
+  }
+
+  function renderThread(){
+    var thread = document.getElementById('chat-thread');
+    thread.innerHTML = messages.map(function(m){
+      return '<div class="msg out msg-pop">' + m.text + tickMarkup(m.state) + '</div>';
+    }).join('');
+    thread.scrollTop = thread.scrollHeight;
+
+    var sent = 0, delivered = 0, read = 0, queued = 0;
+    messages.forEach(function(m){
+      if (m.state === 'sent' || m.state === 'queued') sent++;
+      if (m.state === 'delivered' || m.state === 'read') { sent++; delivered++; }
+      if (m.state === 'read') read++;
+      if (m.state === 'queued') queued++;
+    });
+    document.getElementById('c-sent').textContent = sent;
+    document.getElementById('c-delivered').textContent = delivered;
+    document.getElementById('c-read').textContent = read;
+    document.getElementById('c-queued').textContent = queued;
+    document.getElementById('inbox-note').textContent = 'inbox: ' + queued + ' waiting';
+  }
+
+  function setStatus(cls, html){
+    var s = document.getElementById('c-status');
+    s.className = 'q-status ' + cls; s.innerHTML = html;
+  }
+
+  function sendMessage(){
+    var text = LINES[msgSeq % LINES.length]; msgSeq++;
+    var m = { id: 'm' + msgSeq, text: text, state: 'sending' };
+    messages.push(m);
+    renderThread();
+    // Step 1: persist to inbox → ✓ sent (always succeeds; message is now safe)
+    setTimeout(function(){
+      m.state = 'sent';
+      renderThread();
+      if (bobOnline){
+        setStatus('ok', '✓ <b>Sent.</b> Written to Bob’s inbox on the server (persisted). Bob is online — forwarding to his gateway now…');
+        // Step 2: forward + device ACK → ✓✓ delivered
+        setTimeout(function(){
+          m.state = 'delivered';
+          renderThread();
+          setStatus('ok', '✓✓ <b>Delivered.</b> It reached Bob’s phone and his device sent a delivery ACK back. Tap “Bob opens the chat” for the blue read receipt.');
+        }, 500);
+      } else {
+        m.state = 'queued';
+        renderThread();
+        setStatus('warn', '✓ <b>Sent, but Bob is offline.</b> The message is safe in his inbox (🕐 queued). A push notification nudges his phone — it’ll deliver the moment he reconnects.');
+      }
+    }, 350);
+  }
+
+  function bobOpens(){
+    var changed = 0;
+    messages.forEach(function(m){ if (m.state === 'delivered'){ m.state = 'read'; changed++; } });
+    renderThread();
+    if (changed) setStatus('info', '👀 <b>Read.</b> Bob opened the chat, so his app sent a read ACK — the ticks turn <b style="color:#38bdf8">blue</b>. (This is the receipt you can turn off in settings.)');
+    else setStatus('info', 'Nothing delivered to read yet. Send a message to an online Bob first.');
+  }
+
+  function flushQueue(){
+    // Bob reconnected: pull queued messages, deliver them in order
+    var q = messages.filter(function(m){ return m.state === 'queued'; });
+    if (!q.length){ renderThread(); return; }
+    q.forEach(function(m, i){
+      setTimeout(function(){
+        m.state = 'delivered';
+        renderThread();
+        if (i === q.length - 1){
+          setStatus('ok', '🔌 <b>Bob reconnected.</b> His client pulled all <b>' + q.length + '</b> queued message' + (q.length>1?'s':'') + ' from the inbox, in order, and ACKed delivery — now ✓✓. Nothing was lost while he was offline.');
+        }
+      }, 250 * (i + 1));
+    });
+  }
+
+  function toggleBob(){
+    bobOnline = !bobOnline;
+    var pill = document.getElementById('bob-toggle');
+    var pres = document.getElementById('bob-pres');
+    pill.className = 'toggle-pill ' + (bobOnline ? 'on' : 'off');
+    pill.innerHTML = bobOnline ? '🟢 Online (connected)' : '🔴 Offline (socket dropped)';
+    pres.className = 'pres-dot ' + (bobOnline ? 'on' : 'off');
+    pres.textContent = bobOnline ? 'online' : 'last seen just now';
+    if (bobOnline){ flushQueue(); }
+    else { setStatus('warn', '🔴 <b>Bob went offline.</b> His socket dropped and the presence registry forgot his gateway. New messages will persist to his inbox and wait.'); }
+  }
+
+  function resetChat(){
+    messages = []; msgSeq = 0; bobOnline = true;
+    var pill = document.getElementById('bob-toggle');
+    pill.className = 'toggle-pill on'; pill.innerHTML = '🟢 Online (connected)';
+    var pres = document.getElementById('bob-pres'); pres.className = 'pres-dot on'; pres.textContent = 'online';
+    renderThread();
+    setStatus('info', 'Send a message to Bob and watch the ticks. Then flip him offline and send a few more.');
+  }
+
+  document.getElementById('c-send').addEventListener('click', sendMessage);
+  document.getElementById('c-read-btn').addEventListener('click', bobOpens);
+  document.getElementById('c-reset').addEventListener('click', resetChat);
+  document.getElementById('bob-toggle').addEventListener('click', toggleBob);
+  resetChat();
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  WIDGET 2 — SWITCHBOARD ROUTER  (presence registry → cross-gateway route)
+  //  Each online user has a gateway; registry = {user: gateway}. Routing a
+  //  message = look each recipient up, forward to their gateway, or queue.
+  // ══════════════════════════════════════════════════════════════════════
+  var GATEWAYS = ['GW-A','GW-B','GW-C','GW-D'];
+  var PEOPLE = [
+    { name:'Alice', emoji:'👩', gw:'GW-A', online:true },
+    { name:'Bob',   emoji:'🧑‍🦱', gw:'GW-C', online:true },
+    { name:'Carol', emoji:'👩‍🦰', gw:'GW-B', online:true },
+    { name:'Dave',  emoji:'🧔', gw:'GW-D', online:false },
+    { name:'Erin',  emoji:'👱‍♀️', gw:'GW-B', online:true },
+    { name:'Frank', emoji:'👨', gw:'GW-C', online:false }
+  ];
+  var sender = 'Alice';
+  var recipients = {};        // name -> true
+
+  function personByName(n){ for (var i=0;i<PEOPLE.length;i++){ if (PEOPLE[i].name === n) return PEOPLE[i]; } return null; }
+
+  function renderGrid(hotGws){
+    hotGws = hotGws || {};
+    var html = '';
+    GATEWAYS.forEach(function(g){
+      var onHere = PEOPLE.filter(function(p){ return p.online && p.gw === g; });
+      html += '<div class="gw-box' + (hotGws[g] ? ' hot' : '') + '">' +
+        '<div class="gwt"><span>🔌 ' + g + '</span><span style="color:#64748b;font-size:.68rem;">' + onHere.length + ' live</span></div>';
+      if (!onHere.length){ html += '<div style="font-size:.72rem;color:#64748b;">— no sockets —</div>'; }
+      onHere.forEach(function(p){
+        var cls = (p.name === sender) ? ' sender' : (recipients[p.name] ? ' recipient' : '');
+        html += '<div class="conn-chip' + cls + '"><span class="plug">🔗</span>' + p.emoji + ' ' + p.name + '</div>';
+      });
+      html += '</div>';
+    });
+    document.getElementById('sb-grid').innerHTML = html;
+  }
+
+  function renderRegistry(){
+    var rows = '<tr><th>user</th><th>gateway</th><th>status</th></tr>';
+    PEOPLE.forEach(function(p){
+      if (p.online){
+        rows += '<tr><td>' + p.name + '</td><td>' + p.gw + '</td><td class="on">● online</td></tr>';
+      } else {
+        rows += '<tr><td style="opacity:.6">' + p.name + '</td><td style="opacity:.5">—</td><td class="off">● offline</td></tr>';
+      }
+    });
+    document.getElementById('reg-table').innerHTML = rows;
+  }
+
+  function renderPickers(){
+    var sb = PEOPLE.map(function(p){
+      return '<button data-name="' + p.name + '"' + (p.name === sender ? ' class="active"' : '') + '>' + p.emoji + ' ' + p.name + '</button>';
+    }).join('');
+    document.getElementById('sender-btns').innerHTML = sb;
+    var rb = PEOPLE.filter(function(p){ return p.name !== sender; }).map(function(p){
+      return '<button data-name="' + p.name + '"' + (recipients[p.name] ? ' class="active"' : '') + '>' + p.emoji + ' ' + p.name + '</button>';
+    }).join('');
+    document.getElementById('recip-btns').innerHTML = rb;
+    wirePickers();
+  }
+
+  function wirePickers(){
+    Array.prototype.forEach.call(document.querySelectorAll('#sender-btns button'), function(b){
+      b.addEventListener('click', function(){
+        sender = b.getAttribute('data-name');
+        delete recipients[sender];
+        renderPickers(); renderGrid();
+      });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('#recip-btns button'), function(b){
+      b.addEventListener('click', function(){
+        var n = b.getAttribute('data-name');
+        if (recipients[n]) delete recipients[n]; else recipients[n] = true;
+        renderPickers(); renderGrid();
+      });
+    });
+  }
+
+  function route(list){
+    var s = personByName(sender);
+    if (!s.online){
+      document.getElementById('route-out').innerHTML = '';
+      var st = document.getElementById('r-status'); st.className = 'q-status bad';
+      st.innerHTML = '⚠ <b>' + sender + ' is offline</b> — they can’t send. Tap them online first.';
+      return;
+    }
+    if (!list.length){
+      var st2 = document.getElementById('r-status'); st2.className = 'q-status info';
+      st2.innerHTML = 'Pick at least one recipient (or use “Message the whole group”).';
+      return;
+    }
+    var hot = {}; hot[s.gw] = true;
+    var lines = ['<div class="route-line"><b>' + s.emoji + ' ' + sender + '</b> sends over its socket to <b>' + s.gw + '</b> → chat service <b>persists the message</b> (✓) then looks up each recipient in the presence registry…</div>'];
+    var delivered = 0, queued = 0;
+    list.forEach(function(n){
+      var p = personByName(n);
+      if (p.online){
+        hot[p.gw] = true;
+        delivered++;
+        lines.push('<div class="route-line good">✓✓ <b>' + p.name + '</b> → registry says <b>' + p.gw + '</b> → forwarded there → pushed down ' + p.name + '’s socket. <b>Delivered.</b></div>');
+      } else {
+        queued++;
+        lines.push('<div class="route-line wait">🕐 <b>' + p.name + '</b> → not in registry (offline) → message waits in inbox + push notification. Delivered on reconnect.</div>');
+      }
+    });
+    document.getElementById('route-out').innerHTML = lines.join('');
+    renderGrid(hot);
+    var st3 = document.getElementById('r-status');
+    if (queued === 0){ st3.className = 'q-status ok'; st3.innerHTML = '📨 <b>Routed to ' + delivered + ' recipient' + (delivered>1?'s':'') + '</b> across gateways via the presence registry — all online, all delivered instantly.'; }
+    else { st3.className = 'q-status warn'; st3.innerHTML = '📨 <b>' + delivered + ' delivered, ' + queued + ' queued.</b> Offline recipients weren’t in the registry, so their copies wait in the inbox and deliver on reconnect — nothing lost.'; }
+  }
+
+  document.getElementById('r-route').addEventListener('click', function(){
+    route(Object.keys(recipients));
+  });
+  document.getElementById('r-group').addEventListener('click', function(){
+    var all = PEOPLE.filter(function(p){ return p.name !== sender; }).map(function(p){ return p.name; });
+    recipients = {}; all.forEach(function(n){ recipients[n] = true; });
+    renderPickers(); route(all);
+  });
+  document.getElementById('r-reset').addEventListener('click', function(){
+    sender = 'Alice'; recipients = {};
+    PEOPLE[3].online = false; PEOPLE[5].online = false;
+    PEOPLE[0].online = PEOPLE[1].online = PEOPLE[2].online = PEOPLE[4].online = true;
+    document.getElementById('route-out').innerHTML = '';
+    var st = document.getElementById('r-status'); st.className = 'q-status info';
+    st.innerHTML = 'Pick a sender and recipients, then route. Tap any person in the grid to flip them online/offline.';
+    renderPickers(); renderRegistry(); renderGrid();
+  });
+
+  // tap a person chip in the grid to toggle online/offline
+  document.getElementById('sb-grid').addEventListener('click', function(e){
+    var chip = e.target.closest ? e.target.closest('.conn-chip') : null;
+    if (!chip) return;
+    var name = chip.textContent.replace(/[^A-Za-z]/g,'');
+    var p = personByName(name);
+    if (p){ p.online = !p.online; if (!p.online) delete recipients[p.name]; renderRegistry(); renderPickers(); renderGrid(); }
+  });
+
+  renderPickers(); renderRegistry(); renderGrid();
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  roughjs (Excalidraw-style) diagrams
+  // ══════════════════════════════════════════════════════════════════════
+  var NS = 'http://www.w3.org/2000/svg';
+  function makeTxt(svg, x, y, text, color, size, weight, mono, anchor) {
+    var t = document.createElementNS(NS, 'text');
+    t.setAttribute('x', x); t.setAttribute('y', y);
+    t.setAttribute('text-anchor', anchor || 'middle');
+    t.setAttribute('fill', color || '#cbd5e1');
+    t.setAttribute('font-family', mono ? 'JetBrains Mono, monospace' : 'Inter, sans-serif');
+    t.setAttribute('font-size', size || '11');
+    if (weight) t.setAttribute('font-weight', weight);
+    t.textContent = text;
+    svg.appendChild(t);
+    return t;
+  }
+  function arrow(svg, rs, x1, y1, x2, y2, col){
+    col = col || '#64748b';
+    svg.appendChild(rs.line(x1, y1, x2, y2, { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+    var ang = Math.atan2(y2 - y1, x2 - x1);
+    svg.appendChild(rs.line(x2, y2, x2 - 10*Math.cos(ang - 0.4), y2 - 10*Math.sin(ang - 0.4), { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+    svg.appendChild(rs.line(x2, y2, x2 - 10*Math.cos(ang + 0.4), y2 - 10*Math.sin(ang + 0.4), { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+  }
+
+  // ── Anchor: the switchboard room ──────────────────────────────────────
+  function drawAnchorDiagram(){
+    var svg = document.getElementById('anchor-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+
+    makeTxt(svg, 440, 26, 'THE SWITCHBOARD ROOM', '#e2e8f0', 15, 800);
+
+    // Alice (left)
+    svg.appendChild(rs.circle(80, 150, 48, {stroke:'#22c55e', strokeWidth:1.8, roughness:1, fill:'#22c55e10', fillStyle:'solid'}));
+    makeTxt(svg, 80, 148, '📞', '#e2e8f0', 20); makeTxt(svg, 80, 192, 'Alice', '#86efac', 10, 700); makeTxt(svg, 80, 205, 'speaks', '#86efac', 9, 600);
+    arrow(svg, rs, 108, 150, 258, 140, '#22c55e');
+    makeTxt(svg, 180, 128, 'a message for Bob', '#86efac', 9, 600);
+
+    // operator desk (center)
+    svg.appendChild(rs.rectangle(260, 108, 150, 96, {stroke:'#e2e8f0', strokeWidth:1.9, roughness:1, fill:'#0b1120', fillStyle:'solid'}));
+    makeTxt(svg, 335, 134, '☎️ OPERATOR', '#e2e8f0', 12, 800);
+    makeTxt(svg, 335, 154, '+ ledger (who is', '#94a3b8', 9, 600);
+    makeTxt(svg, 335, 168, 'on which jack)', '#94a3b8', 9, 600);
+    makeTxt(svg, 335, 190, '📒 presence registry', '#c4b5fd', 9, 700);
+
+    // pigeonhole (persist first) — below the desk
+    svg.appendChild(rs.rectangle(255, 250, 160, 70, {stroke:'#fbbf24', strokeWidth:1.8, roughness:1, fill:'#fbbf2410', fillStyle:'solid'}));
+    makeTxt(svg, 335, 274, '📬 Bob’s pigeonhole', '#fcd34d', 11, 800);
+    makeTxt(svg, 335, 292, 'write the note HERE first', '#fcd34d', 9, 600);
+    makeTxt(svg, 335, 307, '(safe even if unplugged)', '#94a3b8', 9, 600);
+    arrow(svg, rs, 335, 204, 335, 248, '#fbbf24');
+    makeTxt(svg, 398, 232, '1. file it', '#fcd34d', 9, 700, false, 'start');
+
+    // switchboard wall (right) with jacks
+    svg.appendChild(rs.rectangle(560, 70, 260, 170, {stroke:'#38bdf8', strokeWidth:1.7, roughness:1, fill:'#38bdf808', fillStyle:'solid'}));
+    makeTxt(svg, 690, 92, '🔌 THE JACK WALL', '#7dd3fc', 12, 800);
+    // Bob jack (plugged)
+    svg.appendChild(rs.circle(610, 135, 20, {stroke:'#22c55e', strokeWidth:1.8, roughness:1, fill:'#22c55e22', fillStyle:'solid'}));
+    makeTxt(svg, 610, 139, '17', '#86efac', 9, 800);
+    makeTxt(svg, 700, 130, 'Bob → jack 17', '#86efac', 10, 700, false, 'start');
+    makeTxt(svg, 700, 144, 'plugged in (online)', '#94a3b8', 9, 600, false, 'start');
+    // Carol jack (unplugged)
+    svg.appendChild(rs.circle(610, 195, 20, {stroke:'#64748b', strokeWidth:1.6, roughness:1, fill:'#33415533', fillStyle:'solid'}));
+    makeTxt(svg, 610, 199, '—', '#94a3b8', 11, 800);
+    makeTxt(svg, 700, 190, 'Carol → unplugged', '#fca5a5', 10, 700, false, 'start');
+    makeTxt(svg, 700, 204, '(offline → waits in box)', '#94a3b8', 9, 600, false, 'start');
+    arrow(svg, rs, 410, 150, 588, 135, '#38bdf8');
+    makeTxt(svg, 500, 110, '2. patch through', '#7dd3fc', 9, 700);
+
+    // receipt back to Alice
+    svg.appendChild(rs.rectangle(40, 250, 185, 70, {stroke:'#64748b', strokeWidth:1.5, roughness:1, fill:'#0b1120', fillStyle:'solid'}));
+    makeTxt(svg, 132, 272, '🧾 receipt travels back', '#cbd5e1', 10, 800);
+    makeTxt(svg, 132, 290, '✓ filed · ✓✓ delivered', '#9fb3c8', 9, 700);
+    makeTxt(svg, 132, 305, '✓✓ blue = Bob listened', '#38bdf8', 9, 700);
+
+    makeTxt(svg, 440, 352, 'File the note first (never lost) · look up the jack · patch it through · a receipt runs back', '#cbd5e1', 11, 700);
+    makeTxt(svg, 440, 372, 'jacks = live connections · ledger = presence registry · pigeonholes = persist-then-forward', '#94a3b8', 10, 600);
+  }
+
+  // ── Architecture: the message path ────────────────────────────────────
+  function drawArchDiagram(){
+    var svg = document.getElementById('arch-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+    function box(x,y,w,h,col,fill){ svg.appendChild(rs.rectangle(x,y,w,h,{stroke:col,strokeWidth:1.7,roughness:1,fill:fill||'#1e293b',fillStyle:'solid'})); }
+
+    makeTxt(svg, 440, 24, 'ONE MESSAGE, END TO END — PERSIST, THEN FORWARD', '#e2e8f0', 14, 800);
+
+    // Alice client (left)
+    box(30, 230, 120, 56, '#22c55e', '#22c55e10');
+    makeTxt(svg, 90, 254, '👩 Alice', '#86efac', 11, 800); makeTxt(svg, 90, 272, 'phone', '#94a3b8', 9, 500);
+
+    // Gateway A
+    box(190, 230, 120, 56, '#38bdf8', '#38bdf810');
+    makeTxt(svg, 250, 252, '🔌 Gateway A', '#7dd3fc', 10, 800); makeTxt(svg, 250, 270, 'Alice’s socket', '#94a3b8', 9, 500);
+    svg.appendChild(rs.line(150, 258, 190, 258, { stroke:'#22c55e', strokeWidth:2, roughness:0.7 }));
+    makeTxt(svg, 170, 248, 'WS', '#86efac', 8, 700);
+
+    // Chat service (center)
+    box(360, 226, 140, 64, '#e2e8f0', '#0b1120');
+    makeTxt(svg, 430, 250, '⚙️ Chat service', '#e2e8f0', 11, 800); makeTxt(svg, 430, 268, 'route + sequence', '#94a3b8', 9, 500);
+    arrow(svg, rs, 310, 258, 358, 258, '#38bdf8');
+
+    // Message store (below) — persist FIRST
+    box(360, 360, 140, 60, '#fbbf24', '#fbbf2410');
+    makeTxt(svg, 430, 384, '🗄️ Message store', '#fcd34d', 11, 800); makeTxt(svg, 430, 402, 'inbox · seq (Cassandra)', '#94a3b8', 9, 500);
+    arrow(svg, rs, 430, 290, 430, 358, '#fbbf24');
+    makeTxt(svg, 512, 326, '1. PERSIST first ✓', '#fcd34d', 9, 800, false, 'start');
+
+    // Presence registry (above)
+    box(360, 70, 140, 58, '#a78bfa', '#a78bfa10');
+    makeTxt(svg, 430, 94, '📒 Presence registry', '#c4b5fd', 10, 800); makeTxt(svg, 430, 112, 'user → gateway (Redis)', '#94a3b8', 9, 500);
+    arrow(svg, rs, 430, 226, 430, 130, '#a78bfa');
+    makeTxt(svg, 512, 180, '2. look up Bob', '#c4b5fd', 9, 800, false, 'start');
+
+    // Gateway B (Bob online path)
+    box(600, 150, 120, 56, '#38bdf8', '#38bdf810');
+    makeTxt(svg, 660, 172, '🔌 Gateway B', '#7dd3fc', 10, 800); makeTxt(svg, 660, 190, 'Bob’s socket', '#94a3b8', 9, 500);
+    arrow(svg, rs, 500, 100, 598, 165, '#a78bfa');
+    makeTxt(svg, 548, 118, '3. forward', '#c4b5fd', 9, 700);
+
+    // Bob online device
+    box(760, 150, 100, 56, '#22c55e', '#22c55e10');
+    makeTxt(svg, 810, 172, '🧑‍🦱 Bob', '#86efac', 11, 800); makeTxt(svg, 810, 190, 'online', '#86efac', 9, 600);
+    svg.appendChild(rs.line(720, 178, 760, 178, { stroke:'#22c55e', strokeWidth:2, roughness:0.7 }));
+    makeTxt(svg, 740, 168, 'WS', '#86efac', 8, 700);
+    makeTxt(svg, 788, 142, '4. push ✓✓', '#86efac', 9, 800);
+
+    // Push service (Bob offline path)
+    box(600, 360, 120, 56, '#fb7185', '#fb718510');
+    makeTxt(svg, 660, 382, '🔔 Push service', '#fca5a5', 10, 800); makeTxt(svg, 660, 400, 'APNs / FCM', '#94a3b8', 9, 500);
+    arrow(svg, rs, 500, 400, 598, 390, '#fb7185');
+    makeTxt(svg, 548, 420, 'if offline', '#fca5a5', 9, 700);
+
+    // Bob offline device
+    box(760, 360, 100, 56, '#64748b', '#0b1120');
+    makeTxt(svg, 810, 382, '📵 Bob', '#cbd5e1', 11, 800); makeTxt(svg, 810, 400, 'offline', '#94a3b8', 9, 600);
+    arrow(svg, rs, 720, 388, 760, 388, '#fb7185');
+    makeTxt(svg, 810, 440, 'reconnect → pull inbox', '#fcd34d', 9, 700);
+
+    // ACK back band
+    svg.appendChild(rs.line(760, 206, 160, 300, { stroke:'#38bdf8', strokeWidth:1.3, roughness:0.6 }));
+    makeTxt(svg, 430, 470, 'The inbox is the system of record (persist first). Delivery + push are retriable; an offline Bob pulls on reconnect — nothing is lost.', '#cbd5e1', 10, 700);
+    makeTxt(svg, 430, 492, 'Receipts travel BACK: ✓ persisted · ✓✓ reached device · ✓✓ blue = opened', '#7dd3fc', 10, 700);
+  }
+
+  // ── The three ticks state machine ─────────────────────────────────────
+  function drawTicksDiagram(){
+    var svg = document.getElementById('ticks-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+
+    makeTxt(svg, 440, 26, 'THE THREE TICKS — EACH IS AN ACK TRAVELLING BACK', '#e2e8f0', 14, 800);
+
+    function stage(x, col, tc, tick, title, sub){
+      svg.appendChild(rs.rectangle(x, 70, 210, 86, {stroke:col, strokeWidth:1.8, roughness:1, fill:col + '12', fillStyle:'solid'}));
+      makeTxt(svg, x + 105, 100, tick, tc, 20, 800);
+      makeTxt(svg, x + 105, 124, title, tc, 12, 800);
+      makeTxt(svg, x + 105, 142, sub, '#94a3b8', 9, 600);
+    }
+    stage(30,  '#64748b', '#9fb3c8', '✓',  'SENT', 'server persisted it');
+    stage(335, '#64748b', '#9fb3c8', '✓✓', 'DELIVERED', 'reached the device');
+    stage(640, '#38bdf8', '#7dd3fc', '✓✓', 'READ', 'human opened it');
+
+    arrow(svg, rs, 240, 113, 333, 113, '#64748b');
+    makeTxt(svg, 287, 102, 'device ACK', '#94a3b8', 8, 700);
+    arrow(svg, rs, 545, 113, 638, 113, '#38bdf8');
+    makeTxt(svg, 592, 102, 'read ACK', '#7dd3fc', 8, 700);
+
+    // offline detour under SENT → DELIVERED
+    svg.appendChild(rs.rectangle(30, 210, 515, 60, {stroke:'#fbbf24', strokeWidth:1.6, roughness:1, fill:'#fbbf2410', fillStyle:'solid'}));
+    makeTxt(svg, 287, 234, '🕐 Recipient offline → message waits in inbox + push notification', '#fcd34d', 11, 800);
+    makeTxt(svg, 287, 252, 'on reconnect → client pulls queued messages → delivery ACK fires → ✓✓', '#94a3b8', 9, 600);
+    arrow(svg, rs, 135, 158, 135, 208, '#fbbf24');
+    makeTxt(svg, 196, 186, 'no device ACK yet', '#fcd34d', 8, 700, false, 'start');
+    arrow(svg, rs, 440, 208, 440, 158, '#fbbf24');
+    makeTxt(svg, 448, 186, 'delivered later', '#fcd34d', 8, 700, false, 'start');
+
+    makeTxt(svg, 440, 300, '✓ means SAFE (persisted), not just “thrown at the network” — which is why one tick shows even when the recipient is offline', '#cbd5e1', 10, 700);
+  }
+
+  function drawAll(){ drawAnchorDiagram(); drawArchDiagram(); drawTicksDiagram(); }
+  if (document.readyState === 'complete' || document.readyState === 'interactive') {
+    setTimeout(drawAll, 0);
+  } else {
+    document.addEventListener('DOMContentLoaded', drawAll);
+  }
+})();
+</script>
+
+</body>
+</html>
