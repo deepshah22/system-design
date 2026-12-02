@@ -1,0 +1,1217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Day 48: Design YouTube / a Video Platform | System Design Mastery</title>
+  <meta name="description" content="Yesterday we moved tiny text messages with great care. Today we move enormous files — a creator uploads a 4K video once, and millions of people on phones, laptops and TVs, on fast fibre and crawling 3G, all watch it smoothly. 'Design YouTube' is the mirror image of chat: one huge write, billions of reads, and the hard parts are size, variety, and distance. Three ideas carry the whole design. First, store the master in object storage, not a database: the raw upload is a giant blob that belongs in blob storage (S3-like), while only its metadata — title, owner, duration, the list of available qualities — lives in a database. Second, transcode asynchronously into an adaptive-bitrate ladder of segments: a queue-driven pool of workers converts the one master into many resolutions (144p…4K), and chops each into tiny 2–10 second segments, so the video is watchable the moment the lowest rendition is ready. Third, serve segments from the CDN and let the player adapt: the chunks are cached on edge servers near every viewer, and the player measures bandwidth and buffer between segments to pick the best quality it can play without stalling — this is Adaptive Bitrate Streaming (HLS/DASH). You'll run two live widgets — a transcoding pipeline where you upload a video and watch a worker pool fan it out into a bitrate ladder of segments, and an adaptive-bitrate player where you drag network speed up and down and watch the player switch resolution per segment, fill its buffer, and rebuffer only when the pipe collapses — plus three Excalidraw-style diagrams of the kitchen-and-food-trucks anchor, the full upload-and-stream architecture, and the ABR ladder in motion." />
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { display:flex; align-items:center; gap:.5rem; font-size:.8rem; color:var(--text-muted); margin-bottom:1.5rem; }
+    .breadcrumb a { color: var(--text-muted); } .breadcrumb a:hover { color: var(--accent-light); }
+    .breadcrumb-sep { opacity: .4; }
+    .day-meta { display:flex; align-items:center; gap:.75rem; margin-bottom:1.25rem; flex-wrap:wrap; }
+    .meta-pill { display:inline-flex; align-items:center; gap:.35rem; font-size:.75rem; font-weight:600; color:var(--text-muted); background:var(--bg-card); border:1px solid var(--border); padding:.25rem .65rem; border-radius:20px; }
+    .day-hero h1 { font-size: clamp(1.7rem, 4vw, 2.8rem); margin-bottom: 1rem; }
+    .day-hero .lead { font-size: 1.1rem; color: var(--text-secondary); max-width: 700px; margin-bottom: 1.75rem; }
+    .day-hero-actions { display:flex; gap:.75rem; flex-wrap:wrap; }
+    .page-layout { display:grid; grid-template-columns: 220px 1fr; gap:3rem; align-items:start; margin-top:2.5rem; }
+    @media (max-width: 900px) { .page-layout { grid-template-columns: 1fr; } .toc-sidebar { display:none; } }
+    .toc-sidebar { position: sticky; top: 80px; }
+    .toc-title { font-size:.7rem; font-weight:700; text-transform:uppercase; letter-spacing:.08em; color:var(--text-muted); margin-bottom:.75rem; }
+    .toc a { display:block; font-size:.8rem; color:var(--text-muted); padding:.3rem 0; border-left:2px solid transparent; padding-left:.75rem; text-decoration:none; transition:all .15s; }
+    .toc a:hover, .toc a.active { color: var(--accent-light); border-left-color: var(--accent); }
+    section { margin-bottom: 2.75rem; }
+    section h2 { font-size: 1.5rem; margin-bottom: 1rem; }
+    section h3 { font-size: 1.1rem; margin: 1.25rem 0 .6rem; }
+    section p, section li { color: var(--text-secondary); line-height: 1.75; }
+    .algo-table { width:100%; border-collapse: collapse; margin: 1rem 0; font-size: .88rem; }
+    .algo-table th, .algo-table td { border:1px solid var(--border); padding:.6rem .8rem; text-align:left; vertical-align:top; }
+    .algo-table th { background: var(--bg-secondary); }
+    .algo-table code { white-space: nowrap; }
+    .page-nav { display:flex; justify-content:space-between; padding-top:2rem; border-top:1px solid var(--border); font-size:.9rem; gap:1rem; }
+    .page-nav a { color: var(--accent); text-decoration:none; font-weight:600; }
+    .coming-soon-link { opacity: .5; pointer-events: none; }
+    .diagram-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; margin: 1rem 0; overflow-x:auto; }
+    .diagram-box svg { display:block; margin: 0 auto; }
+    .flow-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.25rem 1.5rem; margin: 1rem 0; }
+    .flow-step { display:flex; gap:.75rem; align-items:flex-start; padding:.6rem 0; border-bottom:1px dashed var(--border); }
+    .flow-step:last-child { border-bottom:none; }
+    .flow-step strong { color: var(--text-primary); }
+    .flow-step > span.n { font-weight:800; color: var(--accent-light); min-width:1.6rem; font-family:'JetBrains Mono',monospace; }
+    .pillar-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:1rem; margin:1rem 0 1.5rem; }
+    .pillar-card { background: var(--bg-card); border:1px solid var(--border); border-left-width:4px; border-radius: var(--radius); padding:1rem 1.2rem; }
+    .pillar-card.conf { border-left-color:#38bdf8; } .pillar-card.integ { border-left-color:#a78bfa; } .pillar-card.avail { border-left-color:#22c55e; } .pillar-card.amber { border-left-color:#fbbf24; }
+    .pillar-card h4 { margin:0 0 .4rem; font-size:1.02rem; display:flex; align-items:center; gap:.4rem; }
+    .pillar-card.conf h4 { color:#7dd3fc; } .pillar-card.integ h4 { color:#c4b5fd; } .pillar-card.avail h4 { color:#86efac; } .pillar-card.amber h4 { color:#fcd34d; }
+    .pillar-card p { margin:.25rem 0; font-size:.83rem; }
+    .code-label { font-size:.68rem; text-transform:uppercase; letter-spacing:.06em; color:var(--text-muted); margin:1rem 0 .1rem; font-weight:700; }
+    .mode-toggle { display:inline-flex; gap:.4rem; background:var(--bg-secondary); padding:.3rem; border-radius:10px; margin-bottom:1.1rem; border:1px solid var(--border); flex-wrap:wrap; }
+    .mode-toggle button { border:none; background:transparent; color:var(--text-muted); font-weight:700; font-size:.82rem; padding:.45rem .9rem; border-radius:7px; cursor:pointer; transition:all .15s; }
+    .mode-toggle button.active { background: var(--accent); color:#fff; }
+    .sim-panel { display:none; } .sim-panel.active { display:block; }
+    .q-status { text-align:center; font-weight:700; font-size:.88rem; padding:.55rem 1rem; border-radius: var(--radius); margin:.75rem 0 1rem; line-height:1.6; }
+    .q-status.ok { background:#22c55e18; color:#22c55e; border:1px solid #22c55e55; }
+    .q-status.warn { background:#f59e0b18; color:#fbbf24; border:1px solid #f59e0b55; }
+    .q-status.bad { background:#fb718518; color:#fb7185; border:1px solid #fb718555; }
+    .q-status.info { background:#38bdf818; color:#7dd3fc; border:1px solid #38bdf855; }
+    .sim-controls { display:flex; gap:.6rem; flex-wrap:wrap; align-items:center; margin:.5rem 0 1rem; }
+    .stat-row { display:flex; gap:.6rem; flex-wrap:wrap; margin:.9rem 0; }
+    .stat-chip { flex:1; min-width:110px; background:var(--bg-card); border:1px solid var(--border); border-radius:var(--radius); padding:.6rem .8rem; text-align:center; }
+    .stat-chip .sv { font-size:1.2rem; font-weight:800; color:var(--text-primary); font-family:'JetBrains Mono',monospace; }
+    .stat-chip .sv.good { color:#86efac; } .stat-chip .sv.warn { color:#fbbf24; } .stat-chip .sv.blue { color:#7dd3fc; } .stat-chip .sv.bad { color:#fca5a5; } .stat-chip .sv.violet { color:#c4b5fd; }
+    .stat-chip .sl { font-size:.65rem; text-transform:uppercase; letter-spacing:.04em; color:var(--text-muted); margin-top:.2rem; }
+    .rule-box { background:var(--bg-secondary); border:1px solid var(--border); border-radius:var(--radius); padding:.9rem 1.1rem; margin:1rem 0; font-size:.84rem; }
+    .rule-box code { font-family:'JetBrains Mono',monospace; color:#7dd3fc; }
+    .diagram-caption { font-size:.76rem; color:var(--text-muted); text-align:center; margin-top:.3rem; }
+    /* ── transcoding pipeline widget ───────────────────────────── */
+    .ladder-row { display:flex; align-items:center; gap:.6rem; margin:.4rem 0; }
+    .ladder-tag { font-family:'JetBrains Mono',monospace; font-weight:800; font-size:.78rem; min-width:58px; text-align:right; color:#cbd5e1; }
+    .ladder-track { flex:1; height:22px; background:#0b1120; border:1.5px solid var(--border); border-radius:6px; overflow:hidden; position:relative; }
+    .ladder-fill { height:100%; width:0; transition:width .25s linear; background:linear-gradient(90deg,#6d28d9,#8b5cf6); }
+    .ladder-fill.done { background:linear-gradient(90deg,#15803d,#22c55e); }
+    .ladder-state { font-size:.7rem; font-weight:700; min-width:92px; color:#94a3b8; }
+    .ladder-state.queued { color:#94a3b8; } .ladder-state.running { color:#c4b5fd; } .ladder-state.done { color:#86efac; }
+    .ladder-segs { display:flex; gap:2px; margin-top:3px; flex-wrap:wrap; }
+    .seg-dot { width:9px; height:9px; border-radius:2px; background:#1e293b; transition:background .15s; }
+    .seg-dot.done { background:#22c55e; }
+    .worker-row { display:flex; gap:.5rem; flex-wrap:wrap; margin:.6rem 0; }
+    .worker-box { flex:1; min-width:120px; background:#0b1120; border:1.5px solid var(--border); border-radius:8px; padding:.5rem .6rem; text-align:center; transition:all .2s; }
+    .worker-box.busy { border-color:#8b5cf6; box-shadow:0 0 0 2px #8b5cf655; }
+    .worker-box .wt { font-family:'JetBrains Mono',monospace; font-weight:800; font-size:.72rem; color:#a78bfa; }
+    .worker-box .wjob { font-size:.74rem; color:#cbd5e1; margin-top:.2rem; min-height:1em; }
+    .worker-box .widle { color:#475569; }
+    /* ── adaptive-bitrate player widget ────────────────────────── */
+    .player-frame { background:#000; border:1.5px solid var(--border); border-radius:12px; aspect-ratio:16/9; position:relative; overflow:hidden; display:flex; align-items:center; justify-content:center; margin:.6rem 0; }
+    .player-frame .nowq { font-family:'JetBrains Mono',monospace; font-weight:900; font-size:clamp(2rem,9vw,4rem); color:#334155; letter-spacing:.04em; transition:color .3s; }
+    .player-frame .nowq.playing { color:#8b5cf6; }
+    .player-frame .nowq.rebuffer { color:#fb7185; font-size:clamp(1.1rem,4vw,1.6rem); }
+    .player-badge { position:absolute; top:10px; left:12px; font-size:.7rem; font-weight:800; font-family:'JetBrains Mono',monospace; padding:.2rem .5rem; border-radius:6px; background:#8b5cf6cc; color:#fff; }
+    .player-badge.buffering { background:#fb7185cc; }
+    .player-cdn { position:absolute; bottom:10px; right:12px; font-size:.66rem; color:#64748b; font-family:'JetBrains Mono',monospace; }
+    .buffer-track { height:14px; background:#0b1120; border:1.5px solid var(--border); border-radius:5px; overflow:hidden; margin:.3rem 0; }
+    .buffer-fill { height:100%; width:0; background:linear-gradient(90deg,#15803d,#22c55e); transition:width .2s linear; }
+    .buffer-fill.low { background:linear-gradient(90deg,#b45309,#f59e0b); }
+    .buffer-fill.empty { background:linear-gradient(90deg,#b91c1c,#fb7185); }
+    .slider-wrap { margin:.8rem 0; }
+    .slider-wrap label { font-size:.74rem; text-transform:uppercase; letter-spacing:.05em; color:var(--text-muted); font-weight:700; display:flex; justify-content:space-between; }
+    .slider-wrap input[type=range] { width:100%; margin-top:.4rem; accent-color:#8b5cf6; }
+    .abr-ladder { display:flex; flex-direction:column; gap:3px; margin:.6rem 0; }
+    .abr-rung { display:flex; align-items:center; gap:.5rem; font-size:.74rem; padding:.28rem .5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg-card); color:#94a3b8; transition:all .2s; }
+    .abr-rung .rq { font-family:'JetBrains Mono',monospace; font-weight:800; min-width:52px; color:#cbd5e1; }
+    .abr-rung .rb { font-family:'JetBrains Mono',monospace; margin-left:auto; color:#64748b; }
+    .abr-rung.active { border-color:#8b5cf6; background:#8b5cf618; color:#c4b5fd; }
+    .abr-rung.reachable { border-color:#22c55e55; }
+    .abr-rung.tooheavy { opacity:.4; }
+    .diagram-box svg { display:block; margin: 0 auto; }
+  </style>
+</head>
+<body>
+
+<nav class="nav">
+  <div class="container nav-inner">
+    <a href="../index.html" class="nav-logo"><span class="nav-logo-icon">⚙</span> System Design Mastery</a>
+    <div class="nav-center">
+      <div class="nav-progress-bar"><div class="nav-progress-fill"></div></div>
+      <span class="nav-progress-label">0/90 days</span>
+    </div>
+    <div class="nav-actions"><a href="../index.html" class="btn btn-ghost btn-sm">← All Days</a></div>
+  </div>
+</nav>
+
+<div class="day-hero">
+  <div class="container">
+    <div class="breadcrumb">
+      <a href="../index.html">Home</a><span class="breadcrumb-sep">/</span>
+      <a href="../index.html#phases">Phase 2: Intermediate Systems</a><span class="breadcrumb-sep">/</span>
+      <span>Day 48</span>
+    </div>
+    <div class="day-meta">
+      <span class="meta-pill">📅 Day 48 of 90</span>
+      <span class="meta-pill">⏱ ~40 min read</span>
+      <span class="meta-pill">📗 Phase 2 — Intermediate Systems</span>
+      <span class="meta-pill">🗂 Week 7 — Classic System Designs</span>
+    </div>
+    <h1>Design a Video Platform<br><span style="color:var(--accent)">Transcode, Then Stream</span></h1>
+    <p class="lead">
+      Yesterday we moved tiny text messages with great care. Today we do the opposite: move <em>enormous</em> files. A creator uploads a 4K video <strong>once</strong>,
+      and millions of people — on phones and laptops and living-room TVs, on fibre and on crawling 3G — all watch it <strong>smoothly</strong>. “Design YouTube” is
+      the mirror image of chat: <strong>one huge write, billions of reads</strong>, and the hard parts are <strong>size, variety and distance</strong>. Three ideas
+      carry the whole design. First, <strong>store the master in object storage, not a database</strong> — the raw upload is a giant blob; only its <em>metadata</em>
+      lives in a DB. Second, <strong>transcode asynchronously into an adaptive-bitrate ladder of segments</strong> — a queue of workers turns the one master into many
+      resolutions (144p…4K) and chops each into tiny 2–10&nbsp;second chunks, so the video is watchable the moment the lowest rendition is ready. Third,
+      <strong>serve segments from the CDN and let the player adapt</strong> — chunks sit on edge servers near every viewer, and the player measures bandwidth and buffer
+      between segments to pick the best quality it can play without stalling. You'll run two live widgets — upload a video and watch a worker pool fan it into a bitrate
+      ladder, then drag network speed up and down and watch an adaptive player switch resolution per segment — and three Excalidraw-style diagrams.
+    </p>
+    <div class="day-hero-actions">
+      <button id="mark-complete-btn" class="btn btn-primary">Mark as Complete</button>
+      <a href="#practice" class="btn btn-ghost">Practice Questions</a>
+    </div>
+  </div>
+</div>
+
+<div class="container">
+  <div class="page-layout">
+
+    <aside class="toc-sidebar">
+      <nav class="toc">
+        <div class="toc-title">On this page</div>
+        <a href="#anchor">Visual Anchor</a>
+        <a href="#story">The Story</a>
+        <a href="#model">Mental Model</a>
+        <a href="#sim">Try It Yourself</a>
+        <a href="#why">Why This Problem Exists</a>
+        <a href="#design">The Design, Step by Step</a>
+        <a href="#core">The Heart: The Bitrate Ladder</a>
+        <a href="#abr">Adaptive Bitrate Streaming</a>
+        <a href="#scale">CDN, Storage &amp; Scaling</a>
+        <a href="#tradeoffs">The Hard Parts</a>
+        <a href="#palace">Memory Palace</a>
+        <a href="#graph">Connections</a>
+        <a href="#mistakes">Common Mistakes</a>
+        <a href="#recall">Active Recall</a>
+        <a href="#realworld">Real-World Engineering</a>
+        <a href="#flashcards">Flashcards</a>
+        <a href="#practice">Memory Test</a>
+        <a href="#takeaway">Takeaway</a>
+      </nav>
+    </aside>
+
+    <main>
+
+      <section id="anchor">
+        <h2>Visual Memory Anchor</h2>
+        <div class="anchor-card">
+          <div class="anchor-emoji">🥘 👨‍🍳 🔪 🚚 🍽️</div>
+          <div class="anchor-text">
+            <h4>Picture this</h4>
+            <p>Picture one <strong>master kitchen</strong> behind a city full of <strong>street-corner food trucks</strong>. A famous chef shows up at the kitchen's
+            back door with a crate of <strong>raw ingredients</strong> — that crate is the <strong>uploaded video file</strong>. The first rule of the kitchen: the
+            crate goes straight into the <strong>cold pantry</strong>, untouched, kept forever. Nobody eats raw ingredients, but you <em>never</em> throw away the
+            original — that pantry is <strong>object storage</strong>, and the crate is the <strong>master copy</strong>.</p>
+            <p>Then a <strong>line of cooks</strong> gets to work. They don't cook one dish — they cook the <em>same</em> dish in many <strong>portion sizes</strong>:
+            a tiny tasting spoon (144p), a side plate (480p), a full dinner (1080p), a sharing platter (4K). And here's the clever bit: they <strong>chop every portion
+            into bite-size pieces</strong> (🔪) — little 4-second morsels — so they can be handed out one at a time. That whole cooking-and-chopping line is the
+            <strong>transcoding pipeline</strong>, and the tray of portion sizes is the <strong>bitrate ladder</strong>.</p>
+            <p>The morsels are loaded onto <strong>trucks</strong> (🚚) and driven out to food trucks parked on <strong>every street corner in every city</strong> —
+            that's the <strong>CDN</strong>, copies of the food sitting a block away from every hungry person. When you press play, the <strong>nearest truck</strong>
+            serves you, morsel by morsel. And if the queue on your corner is huge — a slow network — the truck quietly hands you the <strong>smaller portion</strong>
+            so you never have to wait with an empty plate; when the line clears, it bumps you back up to the dinner plate. That last trick, choosing the portion size
+            that fits the moment, is <strong>adaptive bitrate streaming</strong>. Hold the whole picture: <strong>pantry (keep the master), a cooking line (many sizes,
+            chopped into morsels), trucks on every corner (CDN), and a waiter who sizes the plate to the queue (the adaptive player).</strong> That kitchen <em>is</em> a
+            video platform.</p>
+          </div>
+        </div>
+
+        <div class="diagram-box">
+          <svg id="anchor-diagram" width="880" height="460" viewBox="0 0 880 460"></svg>
+          <div class="diagram-caption">The master kitchen: keep the raw crate in the cold pantry, cook it in many portion sizes chopped into morsels, truck them to every corner — and the waiter sizes your plate to how busy your corner is.</div>
+        </div>
+      </section>
+
+      <section id="story">
+        <h2>The Story</h2>
+        <div class="story-box">
+          <p>
+            <span class="story-character">Maya</span> was asked to “design YouTube,” and she started where chat left off: a <code>videos</code> table in Postgres, with
+            the video file itself stored in a <code>BLOB</code> column, and an endpoint that streamed the whole MP4 to whoever asked. It played perfectly — on her
+            laptop, on office Wi-Fi, with one viewer. Then the interviewer pushed. “A creator uploads a 4&nbsp;GB 4K file. Ten thousand people press play at once, half of
+            them on phones on a train.” Maya's design fell apart in three places at once.
+          </p>
+          <p>
+            First, the database buckled: relational databases are built for small, structured rows, not multi-gigabyte blobs — the storage bloats, backups crawl, and a
+            single big read ties up a connection for minutes. Second, every one of those ten thousand viewers was pulling the <em>same</em> giant file from her one
+            server, across the whole internet — her bandwidth bill and her latency both exploded. Third, the phone-on-a-train viewer was trying to download a 4K stream
+            over a connection that could barely manage 360p; it buffered endlessly, then gave up.
+          </p>
+          <p>
+            So Maya rebuilt it along the grain of the problem. The master file goes into <strong>object storage</strong> (just the blob), and only the <em>metadata</em>
+            — title, owner, duration, the list of available qualities — goes in the database. The upload kicks off an <strong>asynchronous transcoding pipeline</strong>
+            that produces many resolutions, each <strong>chopped into short segments</strong>. Those segments are pushed out to a <strong>CDN</strong> (she'd built one on
+            <strong>Day&nbsp;4</strong>) so every viewer streams from an edge a block away, not from her origin. And the player downloads a little <strong>manifest</strong>
+            and then fetches segments one at a time, <strong>switching quality to match the network</strong> — the train viewer gets smooth 360p, the fibre viewer gets
+            4K, from the exact same library of segments. One upload. Billions of reads. Everyone served the plate that fits their table.
+          </p>
+        </div>
+      </section>
+
+      <section id="model">
+        <div class="model-card">
+          <div class="model-label">What should stay in your head</div>
+          <div class="model-statement">A video platform rests on three moves. <strong>(1) Store the master in object storage, metadata in a DB:</strong> the raw upload is
+          a huge <strong>blob</strong> that belongs in blob/object storage (S3-like), never in a relational row; the database holds only small metadata (title, owner,
+          duration, and the <em>list of available renditions</em>). <strong>(2) Transcode asynchronously into a bitrate ladder of segments:</strong> the uploader doesn't
+          wait — a <strong>queue</strong> (Day&nbsp;18) feeds a <strong>pool of transcoding workers</strong> that turn the one master into many resolutions (144p…4K) and
+          chop each into tiny <strong>2–10&nbsp;second segments</strong>, plus a <strong>manifest</strong> (HLS <code>.m3u8</code> / DASH <code>.mpd</code>) listing them.
+          The video goes live the moment the <em>lowest</em> rendition finishes. <strong>(3) Serve from the CDN, let the player adapt:</strong> segments are cached on
+          <strong>edge servers</strong> (Day&nbsp;4) near every viewer, and the player — between segments — measures throughput and buffer and picks the highest quality it
+          can sustain (<strong>Adaptive Bitrate Streaming</strong>): start low, ramp up, drop down if the pipe narrows. One-line test: <em>keep the master, pre-cook it into
+          many sizes of small chunks, cache those chunks at the edge, and let the player choose the chunk size that fits the moment.</em></div>
+        </div>
+      </section>
+
+      <section id="sim">
+        <h2>Try It Yourself — Transcode a Video, Then Stream It Adaptively</h2>
+        <div class="sim-box">
+          <p>Two working demos for the two ideas that make video <em>video</em>. In <strong>Transcoding Pipeline</strong> you upload a file and watch a pool of workers
+          pull transcode jobs from a queue, fan the one master into a <strong>bitrate ladder</strong>, and chop each rendition into segments — with the video going
+          “watchable” the moment the first rung is done. In <strong>Adaptive Player</strong> you drag the <strong>network speed</strong> up and down and watch the player
+          pick a quality per segment, fill its buffer, climb to 4K on fibre, and rebuffer only when the pipe truly collapses.</p>
+
+          <div class="mode-toggle" id="mode-toggle">
+            <button data-mode="pipe" class="active">🏭 Transcoding Pipeline</button>
+            <button data-mode="play">▶️ Adaptive Player</button>
+          </div>
+
+          <!-- PIPELINE PANEL -->
+          <div class="sim-panel active" id="panel-pipe">
+            <p style="font-size:.85rem;">Hit <strong>Upload</strong>. The master lands in object storage, then one transcode job per rung is dropped on the
+            <strong>queue</strong>. Four <strong>workers</strong> grab jobs in parallel, each rendition fills up and then gets <strong>chopped into segments</strong>
+            (the little squares). Notice the video becomes <strong>watchable</strong> as soon as the lowest rung finishes — you don't wait for 4K.</p>
+
+            <div class="stat-row">
+              <div class="stat-chip"><div class="sv violet" id="p-queue">0</div><div class="sl">jobs in queue</div></div>
+              <div class="stat-chip"><div class="sv warn" id="p-busy">0</div><div class="sl">workers busy</div></div>
+              <div class="stat-chip"><div class="sv good" id="p-done">0</div><div class="sl">renditions ready</div></div>
+              <div class="stat-chip"><div class="sv blue" id="p-segs">0</div><div class="sl">segments produced</div></div>
+            </div>
+
+            <div class="worker-row" id="worker-row"></div>
+
+            <div id="ladder-box" style="margin-top:.6rem;"></div>
+
+            <div class="sim-controls">
+              <button class="btn btn-primary btn-sm" id="p-upload">⬆️ Upload a video</button>
+              <button class="btn btn-outline btn-sm" id="p-reset">↺ Reset</button>
+            </div>
+            <div class="q-status info" id="p-status">Press “Upload a video” to kick off the transcoding pipeline.</div>
+          </div>
+
+          <!-- PLAYER PANEL -->
+          <div class="sim-panel" id="panel-play">
+            <p style="font-size:.85rem;">Press <strong>Play</strong>, then drag <strong>network speed</strong>. The player fetches one segment at a time from the nearest
+            CDN edge and, before each one, asks: “what's the <em>highest</em> rung I can download faster than it plays?” Watch it climb to 4K on fibre and step down on 3G.
+            Starve the pipe below 144p and the buffer drains to empty — that's a <strong>rebuffer</strong> (the spinner everyone hates).</p>
+
+            <div class="player-frame">
+              <span class="player-badge" id="pl-badge">paused</span>
+              <span class="nowq" id="pl-now">▶</span>
+              <span class="player-cdn" id="pl-cdn">CDN edge · idle</span>
+            </div>
+
+            <label style="font-size:.72rem;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted);font-weight:700;">Buffer health</label>
+            <div class="buffer-track"><div class="buffer-fill" id="pl-buffer"></div></div>
+
+            <div class="slider-wrap">
+              <label>Network speed <span id="bw-val" style="color:#c4b5fd;font-family:'JetBrains Mono',monospace;">6.0 Mbps</span></label>
+              <input type="range" id="bw-slider" min="0" max="2500" value="600" />
+            </div>
+
+            <div class="abr-ladder" id="abr-ladder"></div>
+
+            <div class="stat-row">
+              <div class="stat-chip"><div class="sv violet" id="pl-q">—</div><div class="sl">now playing</div></div>
+              <div class="stat-chip"><div class="sv blue" id="pl-fetched">0</div><div class="sl">segments played</div></div>
+              <div class="stat-chip"><div class="sv good" id="pl-switch">0</div><div class="sl">quality switches</div></div>
+              <div class="stat-chip"><div class="sv bad" id="pl-stall">0</div><div class="sl">rebuffers</div></div>
+            </div>
+
+            <div class="sim-controls">
+              <button class="btn btn-primary btn-sm" id="pl-play">▶️ Play</button>
+              <button class="btn btn-outline btn-sm" id="pl-reset">↺ Reset</button>
+            </div>
+            <div class="q-status info" id="pl-status">Press Play, then drag the network speed to watch the player adapt.</div>
+          </div>
+        </div>
+      </section>
+
+      <section id="why">
+        <h2>Why This Problem Exists</h2>
+        <p>Streaming video looks simple — “just send the file” — but it quietly demands four things that a normal web app never has to do all at once:</p>
+        <div class="pillar-grid">
+          <div class="pillar-card conf"><h4>📦 The files are enormous</h4><p>A minute of 1080p is tens of megabytes; a 4K master is gigabytes. That's a
+          <strong>blob</strong>, not a database row — it belongs in <strong>object storage</strong>, and it has to be uploaded reliably even over flaky connections.</p></div>
+          <div class="pillar-card integ"><h4>📺 Devices &amp; networks vary wildly</h4><p>The <em>same</em> video must play on a 4K TV on fibre and a cheap phone on
+          3G. One file can't serve both — you need <strong>many renditions</strong> and a player that picks the right one <strong>moment to moment</strong>.</p></div>
+          <div class="pillar-card avail"><h4>🌍 Viewers are everywhere, reads dominate</h4><p>One upload, then <strong>billions of views</strong> from every continent.
+          Pulling each from one origin is slow and ruinously expensive — the bytes must live <strong>close to the viewer</strong>, on a <strong>CDN</strong> (Day&nbsp;4).</p></div>
+          <div class="pillar-card amber"><h4>⏱️ Playback must start fast &amp; never stall</h4><p>People abandon a video that spins. You can't make them wait for a
+          whole download — play must begin in a second or two and keep going, which means <strong>streaming small chunks</strong>, not one giant file.</p></div>
+        </div>
+        <p>A naïve “store the MP4 and stream it” design fails on every count: the blob crushes the database, one origin can't feed the planet, a single quality can't fit
+        every screen, and a whole-file download starts far too slowly. The way out is to split the one hard job into three easier ones: <strong>keep</strong> the raw
+        master safely (object storage), <strong>prepare</strong> it ahead of time into many small, varied pieces (transcoding into a segmented bitrate ladder), and
+        <strong>distribute</strong> those pieces close to every viewer (the CDN) so a thin, adaptive player can stitch them into smooth playback. Prepare once, serve
+        everywhere — that shift from “deliver a file” to “serve pre-cut chunks from the edge” is what this whole problem is really about.</p>
+      </section>
+
+      <section id="design">
+        <h2>The Design, Step by Step</h2>
+        <p>Build it along the two paths a video travels: the <strong>write path</strong> (one creator uploads) and the <strong>read path</strong> (millions watch).</p>
+
+        <h3>The pieces</h3>
+        <div class="view-legend" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:.6rem;margin:.8rem 0;">
+          <div class="view-chip" style="background:var(--bg-card);border:1px solid var(--border);border-left:3px solid #38bdf8;border-radius:8px;padding:.5rem .7rem;font-size:.78rem;"><b style="display:block;color:#e2e8f0;">🗄️ Object storage</b> Holds the <em>master</em> upload and every transcoded segment. Cheap, durable, built for huge blobs (S3-like). The origin behind the CDN.</div>
+          <div class="view-chip" style="background:var(--bg-card);border:1px solid var(--border);border-left:3px solid #a78bfa;border-radius:8px;padding:.5rem .7rem;font-size:.78rem;"><b style="display:block;color:#e2e8f0;">🏭 Transcoding pipeline</b> A <strong>queue</strong> (Day&nbsp;18) + pool of workers that turn one master into a bitrate ladder of segmented renditions. Async and parallel.</div>
+          <div class="view-chip" style="background:var(--bg-card);border:1px solid var(--border);border-left:3px solid #fbbf24;border-radius:8px;padding:.5rem .7rem;font-size:.78rem;"><b style="display:block;color:#e2e8f0;">🧾 Metadata DB</b> Small structured rows: title, owner, duration, status, and the <em>manifest</em> of available renditions. <em>No blobs.</em></div>
+          <div class="view-chip" style="background:var(--bg-card);border:1px solid var(--border);border-left:3px solid #22c55e;border-radius:8px;padding:.5rem .7rem;font-size:.78rem;"><b style="display:block;color:#e2e8f0;">🚚 CDN</b> Edge servers (Day&nbsp;4) that cache segments a block from every viewer. The <strong>read path</strong> lives here — origin is only hit on a cache miss.</div>
+        </div>
+
+        <h3>The write path — one creator uploads</h3>
+        <div class="flow-box">
+          <div class="flow-step"><span class="n">1</span><div>The creator's client asks the API for a <strong>pre-signed URL</strong> and uploads the file
+          <strong>directly to object storage</strong> — in <strong>chunks</strong> (multipart/resumable), so a dropped connection on a 4&nbsp;GB file resumes instead of
+          restarting. The bytes never pass through the app server.</div></div>
+          <div class="flow-step"><span class="n">2</span><div>Once the master is stored, the API writes a <code>video</code> row (status = <em>processing</em>) and drops
+          one <strong>transcode job per rung</strong> onto a <strong>queue</strong>. The creator's upload is <em>done</em> — everything after this is asynchronous.</div></div>
+          <div class="flow-step"><span class="n">3</span><div>A pool of <strong>transcoding workers</strong> pulls jobs in parallel. Each worker reads the master and
+          produces one rendition — a resolution/bitrate — <strong>chopped into 2–10&nbsp;second segments</strong>, and writes those segments back to object storage.</div></div>
+          <div class="flow-step"><span class="n">4</span><div>As renditions finish, a <strong>manifest</strong> (HLS <code>.m3u8</code> or DASH <code>.mpd</code>) is
+          written listing the available qualities and their segment URLs, and the <code>video</code> row flips to <em>ready</em>. The video can go live the moment the
+          <strong>lowest</strong> rung is done.</div></div>
+          <div class="flow-step"><span class="n">5</span><div><strong>Read path:</strong> a viewer loads the watch page → gets the <strong>manifest</strong> → the player
+          fetches segments from the <strong>nearest CDN edge</strong>. On a cache miss the edge pulls once from object storage (origin) and caches it for the next viewer.
+          The player picks a quality per segment to match the network.</div></div>
+        </div>
+
+        <div class="diagram-box">
+          <svg id="arch-diagram" width="880" height="540" viewBox="0 0 880 540"></svg>
+          <div class="diagram-caption">Two paths: WRITE (upload master to object storage → queue → transcode workers → segmented ladder + manifest), and READ (player → manifest → segments from the CDN edge, origin only on a miss).</div>
+        </div>
+
+        <div class="rule-box">
+          <strong>The core split:</strong> <code>keep the master → prepare many small chunks ahead of time → distribute at the edge</code>. The write path is slow, heavy
+          and happens <em>once</em>; the read path is light, cached and happens <em>billions of times</em>. Doing the expensive preparation up front is what makes every
+          later view cheap and instant.
+        </div>
+      </section>
+
+      <section id="core">
+        <h2>The Heart: The Bitrate Ladder</h2>
+        <p>Everything smooth about streaming comes from refusing to serve one video file to one world. Let's say it precisely.</p>
+        <p>A naïve design keeps <strong>one rendition</strong> — say the original 1080p — and streams it to everyone. The 4K TV gets a soft picture; the phone on 3G can't
+        download 1080p fast enough to keep playing, so it <strong>buffers forever</strong>. A streaming design instead pre-produces a <strong>bitrate ladder</strong>: the
+        same video encoded at a range of resolutions and bitrates, each <strong>chopped into short segments</strong>, so a player can pick the rung that fits and even
+        switch rungs mid-video.</p>
+
+        <table class="algo-table">
+          <tr><th>Rung</th><th>~Bitrate</th><th>Who it's for</th></tr>
+          <tr><td>144p / 240p</td><td>~0.1–0.3 Mbps</td><td>The fallback that <em>always</em> plays — weak 3G, congested cells. Ugly but never stalls.</td></tr>
+          <tr><td>360p / 480p</td><td>~0.7–1.2 Mbps</td><td>Phones on mobile data; the workhorse of the developing-world internet.</td></tr>
+          <tr><td>720p / 1080p</td><td>~2.5–5 Mbps</td><td>Laptops and phones on decent Wi-Fi — the default “looks good” tier.</td></tr>
+          <tr><td>1440p / 4K</td><td>~9–18 Mbps</td><td>Big screens on fibre. Lovely, but only if the pipe is genuinely wide.</td></tr>
+        </table>
+
+        <p>Two design choices make the ladder work. First, <strong>transcoding is asynchronous</strong>: you never make the uploader wait for it. The upload finishes in
+        seconds; the cooking happens in the background on a <strong>queue-fed worker pool</strong> (Day&nbsp;18), which is also how you parallelise — each rung is an
+        independent job, so a dozen workers can cook a dozen renditions at once, and popular channels get priority. Second, <strong>each rendition is chopped into tiny
+        segments</strong> (typically 2–10 seconds, often fragmented MP4 or <code>.ts</code> files). Segments are the unit of everything: the unit the player downloads, the
+        unit the CDN caches, and — crucially — the unit at which the player can <em>switch quality</em>. Because segment&nbsp;5 of 360p and segment&nbsp;5 of 1080p cover
+        the exact same slice of time, the player can download the first few at 360p (fast start) and jump to 1080p for segment&nbsp;6 without a hiccup.</p>
+
+        <p>The cost of the ladder is real: you now store the master <em>plus</em> every rung, so storage and compute multiply (a popular video might carry 6–8 renditions).
+        That's the trade you take, because it converts one impossible job — “stream a single file to every device and network on Earth” — into a library of small, cached,
+        interchangeable pieces that a thin player can assemble into smooth playback for anyone.</p>
+      </section>
+
+      <section id="abr">
+        <h2>Adaptive Bitrate Streaming (HLS / DASH)</h2>
+        <p>The ladder is useless without something that <em>chooses</em> rungs. That something is the player, and the protocol it speaks is <strong>Adaptive Bitrate
+        Streaming</strong> — HLS (Apple) or DASH (the open standard). Both work the same way, and the beautiful part is where the intelligence lives.</p>
+
+        <h3>The manifest, then the segments</h3>
+        <p>When you open a video, the player first downloads a tiny text file — the <strong>manifest</strong> (<code>.m3u8</code> for HLS, <code>.mpd</code> for DASH). It's
+        a menu: “here are the available qualities, and here are the segment URLs for each.” The player then fetches <strong>segments</strong> over plain HTTP(S), one after
+        another, from the CDN. There is no special video server and no persistent connection — it's ordinary cacheable HTTP requests for small files, which is exactly why a
+        CDN can serve it so well.</p>
+
+        <div class="diagram-box">
+          <svg id="abr-diagram" width="880" height="360" viewBox="0 0 880 360"></svg>
+          <div class="diagram-caption">The ladder in motion: each column is one slice of time, available at every rung. The player starts low (fast start), measures bandwidth + buffer between segments, climbs to the highest rung it can sustain, and steps down the instant the pipe narrows.</div>
+        </div>
+
+        <h3>The decision — made client-side, per segment</h3>
+        <p>The clever move: <strong>the player decides the quality, not the server</strong>. Before fetching each segment, the player asks a simple question — “based on how
+        fast the last few segments downloaded, and how much buffer I have in reserve, what's the <em>highest</em> rung I can download faster than it plays?” If segments are
+        arriving with time to spare, it steps <strong>up</strong>; if the buffer is draining, it steps <strong>down</strong>. It always <strong>starts low</strong> for a
+        fast first frame, then ramps. This is why a video begins instantly at 360p and quietly sharpens to 1080p a few seconds in — and why, when you walk into an elevator,
+        it drops to 240p instead of freezing.</p>
+
+        <div class="rule-box">
+          <strong>ABR in one line:</strong> the player downloads a <code>manifest</code>, then fetches <code>segments</code> over cacheable HTTP from the CDN, and
+          <strong>before each segment</strong> picks the highest rung where <code>download speed &gt; playback speed</code> given its buffer — start low, ramp up, drop down.
+          The server just serves files; the intelligence is in the player.
+        </div>
+      </section>
+
+      <section id="scale">
+        <h2>CDN, Storage &amp; Scaling</h2>
+        <p>Three more realities turn the core design into a planet-scale product.</p>
+
+        <h3>The CDN is the whole read path</h3>
+        <p>Because segments are just small, immutable, cacheable HTTP files, the <strong>CDN</strong> (Day&nbsp;4) does the heavy lifting: a viewer in São&nbsp;Paulo streams
+        from an edge in São&nbsp;Paulo, not from your origin in Virginia. The origin (object storage) is hit <strong>once</strong> per segment per edge on a cache miss, then
+        every subsequent viewer on that continent is served from cache. This is what makes video <em>affordable</em> — without it you'd pay to ship every byte of every view
+        across the planet. Popular videos effectively live permanently in edge cache.</p>
+
+        <h3>Popularity is wildly skewed — lean into it</h3>
+        <p>Views follow a brutal <strong>power law</strong>: a handful of videos get billions of views while the long tail gets a handful each. You exploit this both ways. Hot
+        videos stay hot in CDN cache (great hit rate) and get the <strong>full bitrate ladder</strong> pre-transcoded. For the cold long tail, you can transcode <strong>fewer
+        rungs</strong> up front — or even lazily, on first request — to avoid paying compute and storage for renditions nobody will ever watch. Same instinct as caching
+        (Day&nbsp;6): spend your resources where the traffic actually is.</p>
+
+        <div class="pillar-grid">
+          <div class="pillar-card conf"><h4>🖼️ Thumbnails &amp; previews</h4><p>The pipeline also extracts <strong>thumbnails</strong> and little hover-preview sprites —
+          small images served from the CDN like everything else. Cheap, but part of the same prepare-once flow.</p></div>
+          <div class="pillar-card avail"><h4>📏 Estimate first (Day&nbsp;30)</h4><p>Hours uploaded per minute × many renditions = a huge, <strong>spiky transcoding
+          load</strong> → an elastic worker pool. And petabytes of segments → object storage sized for cost, with the CDN absorbing the read bandwidth.</p></div>
+        </div>
+
+        <h3>Live is the same idea, in a hurry</h3>
+        <p>Live streaming (Day&nbsp;46's real-time instinct applied to video) uses the <em>same</em> segmented ladder — the encoder produces segments continuously and a
+        rolling manifest points at the newest ones. The only new pressure is <strong>latency</strong>: shorter segments and low-latency HLS/DASH variants shrink the delay
+        between the camera and your screen, trading a little buffering safety for freshness.</p>
+      </section>
+
+      <section id="tradeoffs">
+        <h2>The Hard Parts</h2>
+        <p>“Transcode, then stream from the edge” is the clean 80%. These edges are where real video-scale design lives.</p>
+
+        <h3>Storage and compute multiply</h3>
+        <p>The ladder isn't free: you store the master <em>plus</em> 6–8 renditions, each in segments, for every video ever uploaded — petabytes that grow forever. And
+        transcoding is CPU-heavy (increasingly GPU/ASIC-accelerated). The levers are <strong>which rungs to pre-make vs make on demand</strong>, <strong>how long to keep cold
+        content</strong>, and <strong>newer codecs</strong> (H.265/AV1) that cut bitrate — and therefore both storage and delivery cost — at the price of more expensive
+        encoding. Every one of those is a cost-vs-experience trade.</p>
+
+        <h3>Uploads of huge files are fragile</h3>
+        <p>A 4&nbsp;GB upload over a phone connection <em>will</em> be interrupted. You never do it as one request: you use <strong>resumable / multipart upload</strong>
+        (chunk the file, upload chunks independently, retry only the failed ones, upload straight to object storage via pre-signed URLs). This is the same chunking instinct as
+        segments, applied to the write side — and it's exactly what tomorrow's <strong>Dropbox</strong> design leans on.</p>
+
+        <h3>Fast start vs quality — the ABR tension</h3>
+        <p>Start too high and the first frame takes forever (viewers abandon); start too low and it looks bad before it sharpens. Keep the buffer too small and a hiccup causes a
+        rebuffer; keep it too large and quality switches feel sluggish and you waste data if the viewer bails. Tuning the <strong>ABR ladder and buffer policy</strong> is a real,
+        measured discipline — a percent of rebuffering translates directly into lost watch time.</p>
+
+        <h3>View counts &amp; analytics can't be a DB increment</h3>
+        <p>A viral video can't do <code>UPDATE views = views + 1</code> a billion times against a database — that's a hot-row meltdown. View counts, watch time and
+        recommendations ride an <strong>asynchronous analytics pipeline</strong>: the player emits events to a stream (<strong>Kafka</strong>, Day&nbsp;19), they're aggregated
+        in batches, and the displayed count is <em>eventually</em> correct. (That's why the counter sometimes lags or jumps.)</p>
+
+        <p style="margin-top:1rem;">The through-line: <code>store the master → transcode into a segmented ladder → cache at the edge → adapt in the player</code> is the
+        skeleton; doing it with <em>cost-aware transcoding</em>, <em>resumable uploads</em>, <em>tuned ABR</em>, and an <em>async analytics pipeline</em> is the craft. Get those
+        right and one 4K upload reaches a phone in a tunnel as smooth 240p and a living-room TV on fibre as crisp 4K — from the same library of little chunks.</p>
+      </section>
+
+      <section id="palace">
+        <h2>Memory Palace</h2>
+        <p>We keep building the same house, room by room, so the whole course lives in one place you can walk through.</p>
+        <div class="flow-box">
+          <div class="palace-room"><span class="palace-icon">☎️</span><div><strong>From the Switchboard Room to the Master Kitchen</strong>
+          — <span>You leave yesterday's <strong>switchboard room</strong> (tiny notes, carried with great care to one person) and step into a huge <strong>master
+          kitchen</strong>. The job flips: not small messages moved carefully, but <em>enormous</em> meals cooked once and served to everyone — size and distance are the whole
+          problem now.</span></div></div>
+          <div class="palace-room"><span class="palace-icon">🥶</span><div><strong>The Cold Pantry (keep the master)</strong> —
+          <span>By the back door, a cold pantry holds every raw crate exactly as delivered — the <strong>master in object storage</strong>. You never cook the original and you
+          never throw it away; everything else is made <em>from</em> it.</span></div></div>
+          <div class="palace-room"><span class="palace-icon">👨‍🍳</span><div><strong>The Cooking Line &amp; the Trucks</strong> —
+          <span>A line of cooks makes the same dish in many <strong>portion sizes</strong>, chopped into <strong>bite-size morsels</strong> (the <strong>bitrate ladder</strong>
+          of segments), and loads them onto <strong>trucks on every corner</strong> (the <strong>CDN</strong>). A waiter sizes your plate to how busy your corner is — the
+          <strong>adaptive player</strong>.</span></div></div>
+          <div class="palace-room"><span class="palace-icon">🚪</span><div><strong>The Door Ahead</strong> — <span>A signpost reads
+          <strong>Day 49: Design Dropbox / a File Storage System</strong>. Today we chopped and streamed <em>video</em>; next we take the chunked-upload idea further — syncing
+          arbitrary files across devices, with versioning, dedup and conflict resolution.</span></div></div>
+        </div>
+      </section>
+
+      <section id="graph">
+        <h2>Connection Graph</h2>
+        <div class="graph-row">
+          <span class="graph-node dim">Design: Chat System (Day 47)</span><span class="graph-arrow">→</span>
+          <span class="graph-node">Design: Video Platform (today)</span><span class="graph-arrow">→</span>
+          <span class="graph-node dim">Design: Dropbox / File Storage (Day 49)</span>
+        </div>
+        <div class="graph-row" style="margin-top:.5rem;">
+          <span class="graph-node">Today builds on…</span><span class="graph-arrow">→</span>
+          <span class="graph-node dim">CDNs (Day 4)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Load Balancing (Day 5)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Caching (Day 6)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Message Queues (Day 18)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Kafka (Day 19)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Estimation (Day 30)</span>
+        </div>
+        <p>Today is the fourth <strong>Classic System Design</strong> of Week 7, and the deliberate inverse of Day&nbsp;47. Chat was <strong>write-heavy, two-way, tiny
+        messages</strong>; video is <strong>one huge write, billions of reads</strong>, where the entire game is moving large bytes close to the viewer. The read path
+        <em>is</em> the <strong>CDN from Day&nbsp;4</strong> — segments are just cacheable HTTP files — and leans on the same caching instinct as <strong>Day&nbsp;6</strong>
+        (spend resources where the traffic is; power-law popularity). The transcoding pipeline is a textbook <strong>queue + worker pool (Day&nbsp;18)</strong>, async and
+        parallel, and the stateless API/edge tier sits behind <strong>load balancing (Day&nbsp;5)</strong>. Sizing the worker fleet and the storage/bandwidth bill is pure
+        <strong>back-of-envelope estimation (Day&nbsp;30)</strong>; view counts ride an async stream (<strong>Kafka, Day&nbsp;19</strong>). The resumable-upload idea points
+        straight at <strong>Dropbox (Day&nbsp;49)</strong>, and live streaming reuses the real-time instinct from <strong>Day&nbsp;46</strong>.</p>
+      </section>
+
+      <section id="mistakes">
+        <h2>Common Mistakes &amp; Misconceptions</h2>
+        <table class="algo-table">
+          <tr><th>The misconception</th><th>The reality</th></tr>
+          <tr><td>"Store the video file in the database."</td><td>A database is for small structured rows, not multi-gigabyte blobs. Put the file in <strong>object
+          storage</strong> and keep only <strong>metadata</strong> (title, duration, rendition list) in the DB.</td></tr>
+          <tr><td>"Serve the original file to everyone."</td><td>One rendition can't fit a 4K TV and a 3G phone at once. Pre-produce a <strong>bitrate ladder</strong> of many
+          resolutions and let the player pick.</td></tr>
+          <tr><td>"Stream the whole file in one download."</td><td>That starts far too slowly and can't adapt. Chop each rendition into short <strong>segments</strong> so play
+          begins in a second and quality can switch mid-video.</td></tr>
+          <tr><td>"Make the uploader wait for transcoding."</td><td>Transcoding is slow and CPU-heavy. Do it <strong>asynchronously</strong> on a <strong>queue-fed worker
+          pool</strong>; the upload returns immediately and the video goes live when the lowest rung is ready.</td></tr>
+          <tr><td>"The server picks the video quality."</td><td>In ABR the <strong>player decides</strong>, per segment, from measured bandwidth and buffer. The server just
+          serves cacheable files — which is why a CDN works so well.</td></tr>
+          <tr><td>"Serve everything from one origin."</td><td>You'd pay to ship every byte of every view across the planet. The <strong>CDN</strong> caches segments at the
+          edge; the origin is hit only on a cache miss.</td></tr>
+          <tr><td>"Increment a view counter in the database per view."</td><td>A viral video melts a hot row. Emit view events to a <strong>stream</strong> (Kafka) and
+          aggregate asynchronously — the count is <strong>eventually</strong> correct.</td></tr>
+        </table>
+      </section>
+
+      <section id="recall">
+        <h2>Active Recall</h2>
+        <div class="recall-box">
+          <div class="recall-q recall-toggle">❓ You're designing YouTube. (1) Your v1 stores the MP4 in Postgres and streams it whole to everyone — name the three ways that
+          breaks and the fix for each. (2) A creator uploads one 4K file; how does it end up playable on both a 4K TV and a 3G phone? (3) Who decides what quality plays, and
+          how? (click to reveal)</div>
+          <div class="recall-answer"><strong>(1) Three breaks, three fixes.</strong> (a) The blob crushes the database → store the master in <strong>object storage</strong>,
+          metadata only in the DB. (b) One origin can't feed the planet → cache segments on a <strong>CDN</strong> at the edge. (c) One quality can't fit every device/network,
+          and a whole-file download starts too slowly → pre-produce a <strong>segmented bitrate ladder</strong> so play starts fast and adapts.
+          <br><br><strong>(2) Transcode, then stream.</strong> The upload lands the master in object storage and drops transcode jobs on a <strong>queue</strong>; a
+          <strong>worker pool</strong> produces many resolutions (144p…4K), each <strong>chopped into short segments</strong>, plus a <strong>manifest</strong>. Both viewers
+          pull segments from the nearest <strong>CDN edge</strong> — the TV fetches the 4K segments, the phone fetches the 360p ones, from the same library.
+          <br><br><strong>(3) The player decides, per segment (ABR).</strong> It downloads the manifest, then before each segment picks the highest rung where
+          <em>download speed &gt; playback speed</em> given its buffer — start low, ramp up, drop down if the pipe narrows. The server just serves cacheable files.</div>
+        </div>
+      </section>
+
+      <section id="realworld">
+        <h2>Real-World Engineering</h2>
+        <div class="realworld-grid">
+          <div class="realworld-card"><div class="rw-company">▶️ YouTube</div><p>Ingests <strong>hundreds of hours of video every minute</strong>, transcodes each upload into
+          a full ladder of renditions (and increasingly efficient codecs like VP9/AV1), stores segments in Google's object storage, and serves them from a vast CDN. Playback is
+          DASH/HLS-style adaptive streaming; view counts and recommendations run on massive async data pipelines.</p></div>
+          <div class="realworld-card"><div class="rw-company">🔴 Netflix</div><p>Pre-encodes every title into dozens of rendition/codec combinations — even <strong>per-title
+          and per-scene</strong> optimised bitrates — and ships <strong>Open Connect</strong> appliances <em>inside</em> ISPs so segments are cached as close to viewers as
+          physically possible. The canonical “prepare once, serve from the edge” design.</p></div>
+          <div class="realworld-card"><div class="rw-company">🟣 Twitch</div><p>Live video at scale: encoders produce segments continuously, a rolling manifest points at the
+          newest ones, and low-latency HLS keeps the delay from camera to viewer small — the same segmented ladder, tuned for freshness over buffering safety.</p></div>
+          <div class="realworld-card"><div class="rw-company">🎵 TikTok</div><p>Short-form video with aggressive <strong>pre-fetching</strong>: as you watch one clip it's
+          already transcoding, caching and pre-loading the next few, so the feed feels instant. Same object-storage + transcode + CDN + ABR skeleton, tuned for an endless swipe.</p></div>
+        </div>
+      </section>
+
+      <section id="flashcards">
+        <h2>Flashcards (Spaced Repetition)</h2>
+        <div class="flashcard">
+          <div class="fc-q">Q: In one sentence, what are the three core moves of a video platform?</div>
+          <div class="fc-a">A: <strong>Store the master in object storage</strong> (metadata only in the DB), <strong>transcode asynchronously into a bitrate ladder of
+          segments</strong> (queue + worker pool), and <strong>serve segments from the CDN while the player adapts quality</strong> per segment (HLS/DASH).</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: Why not store the video file in your database?</div>
+          <div class="fc-a">A: Databases are for small structured rows, not multi-gigabyte blobs — they bloat, backups crawl, and a big read ties up a connection. Put the blob
+          in <strong>object storage</strong> (cheap, durable, the CDN's origin) and keep only <strong>metadata</strong> in the DB.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: What is a "bitrate ladder" and why chop it into segments?</div>
+          <div class="fc-a">A: The same video encoded at many resolutions/bitrates (144p…4K). Each rendition is cut into short (2–10s) <strong>segments</strong> — the unit the
+          player downloads, the CDN caches, and the player can <strong>switch quality at</strong>. Matching segments cover the same time slice, so the player can change rungs
+          mid-video seamlessly.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: How does Adaptive Bitrate Streaming (ABR) decide quality?</div>
+          <div class="fc-a">A: The player downloads a <strong>manifest</strong>, then before each segment picks the highest rung where <em>download speed &gt; playback
+          speed</em> given its buffer: <strong>start low</strong> (fast first frame), <strong>ramp up</strong> when there's headroom, <strong>drop down</strong> when the buffer
+          drains. The decision is client-side; the server just serves files.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: Why is the CDN the entire read path, and why can't view counts be a DB increment?</div>
+          <div class="fc-a">A: Segments are small, immutable, cacheable HTTP files, so a <strong>CDN</strong> serves each viewer from a nearby edge — origin is hit only on a
+          cache miss, which is what makes video affordable. View counts can't be <code>UPDATE +1</code> a billion times (hot-row meltdown); emit events to a
+          <strong>stream</strong> (Kafka) and aggregate <strong>asynchronously</strong> — eventually correct.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+      </section>
+
+      <section id="practice">
+        <h2>Memory Test — Answer Without Looking Up</h2>
+        <ul class="memtest-list">
+          <li>Where does the raw uploaded file go, and what lives in the database instead? Why that split?</li>
+          <li>Walk the write path: from a creator pressing upload to the video being live. Where does the queue fit, and why is transcoding asynchronous?</li>
+          <li>What is a bitrate ladder, and why is each rendition chopped into short segments?</li>
+          <li>Explain Adaptive Bitrate Streaming: what's in the manifest, who decides the quality, and what rule do they use per segment?</li>
+          <li>Why is the CDN the heart of the read path? What is the origin, and when is it hit?</li>
+          <li>Popularity follows a power law — name two ways you exploit that in transcoding and caching.</li>
+          <li>Name two hard parts (storage/compute cost / resumable uploads / ABR tuning / view-count analytics) and how each is handled.</li>
+        </ul>
+      </section>
+
+      <section id="takeaway">
+        <div class="takeaway-box">
+          If you only remember one thing: <strong>a video platform is transcode, then stream from the edge.</strong> The raw upload is a giant blob, so it goes into
+          <strong>object storage</strong> (metadata only in the DB), uploaded in resumable chunks. An <strong>asynchronous, queue-fed worker pool</strong> turns that one master
+          into a <strong>bitrate ladder</strong> — many resolutions, each chopped into short <strong>segments</strong> — plus a <strong>manifest</strong>, and the video goes live
+          the moment the lowest rung is ready. Those segments are small, immutable, cacheable HTTP files, so the <strong>CDN</strong> serves every viewer from a nearby edge and
+          the origin is barely touched. The player downloads the manifest and, per segment, picks the highest quality it can sustain from measured <strong>bandwidth and
+          buffer</strong> — <strong>Adaptive Bitrate Streaming</strong>: start low, ramp up, drop down. Prepare the expensive thing once; make every one of the billions of views
+          cheap and instant. Next, <strong>Day 49 — Design Dropbox / a File Storage System</strong>: from streaming chopped video to syncing arbitrary files across devices, with
+          versioning, dedup and conflict resolution.
+        </div>
+      </section>
+
+      <div class="page-nav">
+        <a href="day-47.html">← Day 47: Design a Chat System</a>
+        <a href="day-49.html" class="coming-soon-link">Day 49: Design Dropbox / File Storage →</a>
+      </div>
+
+    </main>
+  </div>
+</div>
+
+<footer class="footer">
+  <div class="container footer-inner">
+    <span>System Design Mastery &copy; 2026</span>
+    <span>Day 48 of 90 — Design a Video Platform</span>
+    <a href="../index.html">← Back to Course</a>
+  </div>
+</footer>
+
+<!-- Roughjs for Excalidraw-style diagrams -->
+<script src="https://unpkg.com/roughjs@4.6.6/bundled/rough.js"></script>
+<script src="../assets/progress.js"></script>
+<script src="../assets/lesson-interactive.js"></script>
+<script>
+(function(){
+  // ══════════════════════════════════════════════════════════════════════
+  //  INTERACTIVE DEMOS — a queue-fed transcoding pipeline (master → bitrate
+  //  ladder of segments) and a client-side adaptive-bitrate (ABR) player.
+  // ══════════════════════════════════════════════════════════════════════
+
+  // ── mode toggle ──────────────────────────────────────────────────────
+  Array.prototype.forEach.call(document.querySelectorAll('#mode-toggle button'), function(btn){
+    btn.addEventListener('click', function(){
+      var mode = btn.getAttribute('data-mode');
+      Array.prototype.forEach.call(document.querySelectorAll('#mode-toggle button'), function(b){
+        b.classList.toggle('active', b === btn);
+      });
+      document.getElementById('panel-pipe').classList.toggle('active', mode === 'pipe');
+      document.getElementById('panel-play').classList.toggle('active', mode === 'play');
+    });
+  });
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  WIDGET 1 — TRANSCODING PIPELINE
+  //  One master → one job per rung on a queue → pool of workers → each rung
+  //  fills (transcode) then emits segments. Watchable once the lowest rung
+  //  is done. State machine driven by a single interval tick.
+  // ══════════════════════════════════════════════════════════════════════
+  var RUNGS = [
+    { tag:'144p',  segs:8,  work:3 },
+    { tag:'360p',  segs:8,  work:5 },
+    { tag:'480p',  segs:8,  work:6 },
+    { tag:'720p',  segs:8,  work:9 },
+    { tag:'1080p', segs:8,  work:12 },
+    { tag:'4K',    segs:8,  work:18 }
+  ];
+  var NWORKERS = 4;
+  var ladder = [];      // per-rung runtime state
+  var queue = [];       // indices waiting
+  var workers = [];     // {job: rungIndex|null}
+  var pipeTimer = null;
+  var watchableAnnounced = false;
+
+  function buildLadderDom(){
+    var box = document.getElementById('ladder-box');
+    box.innerHTML = ladder.map(function(r, i){
+      var dots = '';
+      for (var s=0; s<r.segs; s++){ dots += '<span class="seg-dot" data-r="'+i+'" data-s="'+s+'"></span>'; }
+      return '<div class="ladder-row">' +
+        '<span class="ladder-tag">'+RUNGS[i].tag+'</span>' +
+        '<div class="ladder-track"><div class="ladder-fill" id="fill-'+i+'"></div></div>' +
+        '<span class="ladder-state queued" id="lstate-'+i+'">queued</span>' +
+        '</div>' +
+        '<div class="ladder-segs" id="lsegs-'+i+'">'+dots+'</div>';
+    }).join('');
+  }
+
+  function buildWorkerDom(){
+    var row = document.getElementById('worker-row');
+    row.innerHTML = workers.map(function(w, i){
+      return '<div class="worker-box" id="wbox-'+i+'"><div class="wt">⚙️ worker '+(i+1)+'</div><div class="wjob widle" id="wjob-'+i+'">idle</div></div>';
+    }).join('');
+  }
+
+  function resetPipe(){
+    if (pipeTimer){ clearInterval(pipeTimer); pipeTimer = null; }
+    watchableAnnounced = false;
+    ladder = RUNGS.map(function(r){ return { state:'idle', progress:0, segsDone:0 }; });
+    queue = [];
+    workers = []; for (var i=0;i<NWORKERS;i++){ workers.push({ job:null }); }
+    buildLadderDom(); buildWorkerDom();
+    renderPipe();
+    setPipeStatus('info', 'Press “Upload a video” to kick off the transcoding pipeline.');
+  }
+
+  function setPipeStatus(cls, html){
+    var s = document.getElementById('p-status'); s.className = 'q-status ' + cls; s.innerHTML = html;
+  }
+
+  function renderPipe(){
+    var busy = 0, done = 0, segs = 0;
+    ladder.forEach(function(r, i){
+      var fill = document.getElementById('fill-'+i);
+      var st = document.getElementById('lstate-'+i);
+      if (fill){ fill.style.width = Math.round(r.progress*100) + '%'; fill.classList.toggle('done', r.state === 'done'); }
+      if (st){
+        st.className = 'ladder-state ' + (r.state === 'done' ? 'done' : (r.state === 'running' ? 'running' : 'queued'));
+        st.textContent = r.state === 'done' ? ('ready · '+r.segsDone+' segs') : (r.state === 'running' ? 'transcoding…' : (r.state === 'queued' ? 'in queue' : '—'));
+      }
+      for (var s=0; s<r.segsDone; s++){
+        var dot = document.querySelector('.seg-dot[data-r="'+i+'"][data-s="'+s+'"]');
+        if (dot) dot.classList.add('done');
+      }
+      if (r.state === 'done'){ done++; segs += r.segsDone; }
+    });
+    workers.forEach(function(w, i){
+      var box = document.getElementById('wbox-'+i); var jb = document.getElementById('wjob-'+i);
+      if (w.job === null){ box.classList.remove('busy'); jb.className='wjob widle'; jb.textContent='idle'; }
+      else { box.classList.add('busy'); jb.className='wjob'; jb.textContent='🔪 '+RUNGS[w.job].tag; busy++; }
+    });
+    document.getElementById('p-queue').textContent = queue.length;
+    document.getElementById('p-busy').textContent = busy;
+    document.getElementById('p-done').textContent = done;
+    document.getElementById('p-segs').textContent = segs;
+  }
+
+  function startUpload(){
+    resetPipe();
+    setPipeStatus('info', '⬆️ Master uploaded to object storage. Dropping one transcode job per rung onto the queue…');
+    // enqueue all rungs
+    ladder.forEach(function(r, i){ r.state = 'queued'; queue.push(i); });
+    renderPipe();
+    pipeTimer = setInterval(tickPipe, 180);
+  }
+
+  function tickPipe(){
+    // assign queued jobs to idle workers
+    workers.forEach(function(w){
+      if (w.job === null && queue.length){ var idx = queue.shift(); w.job = idx; ladder[idx].state = 'running'; }
+    });
+    // advance running workers
+    workers.forEach(function(w){
+      if (w.job === null) return;
+      var r = ladder[w.job];
+      r.progress += 1 / (RUNGS[w.job].work * 1.0);
+      if (r.progress >= 1){
+        r.progress = 1; r.segsDone = RUNGS[w.job].segs; r.state = 'done';
+        var finished = w.job; w.job = null;
+        // the lowest rung going live = watchable
+        if (!watchableAnnounced && finished === 0){
+          watchableAnnounced = true;
+          setPipeStatus('ok', '✅ <b>'+RUNGS[0].tag+' is ready — the video is now watchable!</b> Higher rungs keep cooking in the background; viewers already see it (adaptive player will climb as they finish).');
+        }
+      } else {
+        // reveal segments progressively as the rung fills
+        r.segsDone = Math.min(RUNGS[w.job].segs, Math.floor(r.progress * RUNGS[w.job].segs));
+      }
+    });
+    renderPipe();
+    // all done?
+    var allDone = ladder.every(function(r){ return r.state === 'done'; });
+    if (allDone){
+      clearInterval(pipeTimer); pipeTimer = null;
+      var totalSegs = ladder.reduce(function(a,r){ return a + r.segsDone; }, 0);
+      setPipeStatus('ok', '🎬 <b>All '+RUNGS.length+' renditions transcoded</b> — '+totalSegs+' segments written to object storage and pushed to the CDN. One master became a full bitrate ladder, cooked in parallel.');
+    }
+  }
+
+  document.getElementById('p-upload').addEventListener('click', startUpload);
+  document.getElementById('p-reset').addEventListener('click', resetPipe);
+  resetPipe();
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  WIDGET 2 — ADAPTIVE BITRATE PLAYER
+  //  Player fetches one segment at a time. Before each, pick the highest
+  //  rung whose bitrate <= bandwidth * safety. Buffer fills when download
+  //  beats playback, drains otherwise; empty buffer = rebuffer event.
+  // ══════════════════════════════════════════════════════════════════════
+  var ABR = [
+    { q:'144p',  mbps:0.1 },
+    { q:'240p',  mbps:0.3 },
+    { q:'360p',  mbps:0.7 },
+    { q:'480p',  mbps:1.2 },
+    { q:'720p',  mbps:2.5 },
+    { q:'1080p', mbps:5.0 },
+    { q:'4K',    mbps:18.0 }
+  ];
+  var SAFETY = 0.85;         // only pick a rung if we can beat it with headroom
+  var BUFFER_MAX = 30;       // seconds of buffer we aim to hold
+  var SEG_SECONDS = 4;       // each segment = 4s of video
+  var bw = 6.0;              // Mbps (slider)
+  var buffer = 0;            // seconds buffered
+  var curRung = -1;
+  var playing = false;
+  var plTimer = null;
+  var segPlayed = 0, switches = 0, stalls = 0, rebuffering = false;
+
+  function bwFromSlider(v){
+    // slider 0..2500 maps non-linearly to 0.05..25 Mbps for fine low-end control
+    var f = v / 2500;
+    return +(0.05 + Math.pow(f, 2) * 24.95).toFixed(2);
+  }
+
+  function pickRung(){
+    // highest rung whose bitrate <= bw * safety; fall back to lowest
+    var choice = 0;
+    for (var i=0;i<ABR.length;i++){ if (ABR[i].mbps <= bw * SAFETY) choice = i; }
+    if (ABR[0].mbps > bw * SAFETY) return -1;  // can't even sustain lowest -> starve
+    return choice;
+  }
+
+  function renderLadder(){
+    var pick = pickRung();
+    document.getElementById('abr-ladder').innerHTML = ABR.map(function(r, i){
+      var cls = 'abr-rung';
+      var reachable = r.mbps <= bw * SAFETY;
+      if (i === curRung && playing && !rebuffering) cls += ' active';
+      else if (reachable) cls += ' reachable';
+      else cls += ' tooheavy';
+      return '<div class="'+cls+'"><span class="rq">'+r.q+'</span>' +
+        (i === curRung && playing && !rebuffering ? '<span>◀ now playing</span>' : (reachable ? '<span>can sustain</span>' : '<span>too heavy for this pipe</span>')) +
+        '<span class="rb">'+r.mbps.toFixed(1)+' Mbps</span></div>';
+    }).join('');
+  }
+
+  function renderPlayer(){
+    var now = document.getElementById('pl-now');
+    var badge = document.getElementById('pl-badge');
+    var cdn = document.getElementById('pl-cdn');
+    var bf = document.getElementById('pl-buffer');
+    if (!playing){
+      now.className = 'nowq'; now.textContent = '▶';
+      badge.className = 'player-badge'; badge.textContent = 'paused';
+      cdn.textContent = 'CDN edge · idle';
+    } else if (rebuffering){
+      now.className = 'nowq rebuffer'; now.textContent = '⟳ buffering…';
+      badge.className = 'player-badge buffering'; badge.textContent = 'rebuffering';
+      cdn.textContent = 'CDN edge · stalled (pipe < 144p)';
+    } else {
+      now.className = 'nowq playing'; now.textContent = curRung>=0 ? ABR[curRung].q : '—';
+      badge.className = 'player-badge'; badge.textContent = '● playing';
+      cdn.textContent = 'CDN edge · segment ' + segPlayed;
+    }
+    var pct = Math.max(0, Math.min(1, buffer / BUFFER_MAX));
+    bf.style.width = Math.round(pct*100) + '%';
+    bf.className = 'buffer-fill' + (pct < 0.12 ? ' empty' : (pct < 0.4 ? ' low' : ''));
+    document.getElementById('pl-q').textContent = (playing && !rebuffering && curRung>=0) ? ABR[curRung].q : (rebuffering ? '⟳' : '—');
+    document.getElementById('pl-fetched').textContent = segPlayed;
+    document.getElementById('pl-switch').textContent = switches;
+    document.getElementById('pl-stall').textContent = stalls;
+    renderLadder();
+  }
+
+  function setPlStatus(cls, html){
+    var s = document.getElementById('pl-status'); s.className = 'q-status ' + cls; s.innerHTML = html;
+  }
+
+  function tickPlayer(){
+    var pick = pickRung();
+    if (pick === -1){
+      // pipe can't sustain even 144p: drain buffer, then rebuffer
+      buffer -= SEG_SECONDS * 0.6;
+      if (buffer <= 0){
+        buffer = 0;
+        if (!rebuffering){ rebuffering = true; stalls++; setPlStatus('bad', '🔴 <b>Rebuffering.</b> The network dropped below even 144p, the buffer emptied, and playback stalled — this is the spinner viewers hate. Widen the pipe to recover.'); }
+      }
+      renderPlayer();
+      return;
+    }
+    // we can fetch a segment at rung "pick"
+    if (rebuffering){
+      rebuffering = false;
+      setPlStatus('warn', '🟡 <b>Recovered.</b> Pipe can sustain '+ABR[pick].q+' again — refilling buffer and resuming.');
+    }
+    // download time for one segment vs its playback duration (SEG_SECONDS)
+    var segMbits = ABR[pick].mbps * SEG_SECONDS;      // size of this segment in megabits
+    var dlSeconds = segMbits / bw;                     // how long to download it
+    // buffer gains (playback consumed) = SEG_SECONDS played, but we also added SEG_SECONDS of content
+    // net: buffer += SEG_SECONDS (added) - dlSeconds (wall time spent, during which playback drains)
+    buffer += (SEG_SECONDS - dlSeconds);
+    if (buffer > BUFFER_MAX) buffer = BUFFER_MAX;
+    if (buffer < 0) buffer = 0;
+    // commit the segment
+    if (pick !== curRung && curRung !== -1){ switches++; }
+    curRung = pick;
+    segPlayed++;
+    if (!rebuffering && stalls === 0 && segPlayed === 1){
+      setPlStatus('ok', '▶️ <b>Playing at '+ABR[pick].q+'.</b> The player started low for a fast first frame and will climb as long as segments download faster than they play. Drag the network speed around.');
+    } else if (!rebuffering){
+      if (buffer > BUFFER_MAX*0.6 && pick < ABR.length-1 && ABR[pick+1].mbps <= bw*SAFETY){
+        setPlStatus('ok', '⬆️ <b>'+ABR[pick].q+'</b> — plenty of buffer and headroom; the player is climbing the ladder toward higher quality.');
+      } else if (buffer < BUFFER_MAX*0.3){
+        setPlStatus('warn', '⬇️ <b>'+ABR[pick].q+'</b> — buffer is thin, so the player holds or steps down to avoid a stall.');
+      } else {
+        setPlStatus('info', '● <b>Streaming at '+ABR[pick].q+'</b> from the nearest CDN edge — download speed comfortably beats playback speed.');
+      }
+    }
+    renderPlayer();
+  }
+
+  function playPause(){
+    playing = !playing;
+    var btn = document.getElementById('pl-play');
+    if (playing){
+      btn.innerHTML = '⏸ Pause';
+      curRung = -1; // force a fresh low-start pick
+      plTimer = setInterval(tickPlayer, 900);
+      tickPlayer();
+    } else {
+      btn.innerHTML = '▶️ Play';
+      if (plTimer){ clearInterval(plTimer); plTimer = null; }
+    }
+    renderPlayer();
+  }
+
+  function resetPlayer(){
+    if (plTimer){ clearInterval(plTimer); plTimer = null; }
+    playing = false; buffer = 0; curRung = -1; segPlayed = 0; switches = 0; stalls = 0; rebuffering = false;
+    document.getElementById('pl-play').innerHTML = '▶️ Play';
+    setPlStatus('info', 'Press Play, then drag the network speed to watch the player adapt.');
+    renderPlayer();
+  }
+
+  document.getElementById('bw-slider').addEventListener('input', function(e){
+    bw = bwFromSlider(+e.target.value);
+    document.getElementById('bw-val').textContent = bw.toFixed(bw < 1 ? 2 : 1) + ' Mbps';
+    renderLadder();
+  });
+  document.getElementById('pl-play').addEventListener('click', playPause);
+  document.getElementById('pl-reset').addEventListener('click', resetPlayer);
+  bw = bwFromSlider(600);
+  document.getElementById('bw-val').textContent = bw.toFixed(1) + ' Mbps';
+  resetPlayer();
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  roughjs (Excalidraw-style) diagrams
+  // ══════════════════════════════════════════════════════════════════════
+  var NS = 'http://www.w3.org/2000/svg';
+  function makeTxt(svg, x, y, text, color, size, weight, mono, anchor) {
+    var t = document.createElementNS(NS, 'text');
+    t.setAttribute('x', x); t.setAttribute('y', y);
+    t.setAttribute('text-anchor', anchor || 'middle');
+    t.setAttribute('fill', color || '#cbd5e1');
+    t.setAttribute('font-family', mono ? 'JetBrains Mono, monospace' : 'Inter, sans-serif');
+    t.setAttribute('font-size', size || '11');
+    if (weight) t.setAttribute('font-weight', weight);
+    t.textContent = text;
+    svg.appendChild(t);
+    return t;
+  }
+  function arrow(svg, rs, x1, y1, x2, y2, col){
+    col = col || '#64748b';
+    svg.appendChild(rs.line(x1, y1, x2, y2, { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+    var ang = Math.atan2(y2 - y1, x2 - x1);
+    svg.appendChild(rs.line(x2, y2, x2 - 10*Math.cos(ang - 0.4), y2 - 10*Math.sin(ang - 0.4), { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+    svg.appendChild(rs.line(x2, y2, x2 - 10*Math.cos(ang + 0.4), y2 - 10*Math.sin(ang + 0.4), { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+  }
+
+  // ── Anchor: the master kitchen & food trucks ──────────────────────────
+  function drawAnchorDiagram(){
+    var svg = document.getElementById('anchor-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+
+    makeTxt(svg, 440, 26, 'THE MASTER KITCHEN & THE STREET-CORNER TRUCKS', '#e2e8f0', 15, 800);
+
+    // Creator drops the crate (left)
+    svg.appendChild(rs.circle(70, 120, 48, {stroke:'#22c55e', strokeWidth:1.8, roughness:1, fill:'#22c55e10', fillStyle:'solid'}));
+    makeTxt(svg, 70, 118, '🥘', '#e2e8f0', 20); makeTxt(svg, 70, 162, 'creator', '#86efac', 10, 700); makeTxt(svg, 70, 175, 'drops the crate', '#86efac', 9, 600);
+    arrow(svg, rs, 98, 120, 198, 110, '#22c55e');
+    makeTxt(svg, 150, 98, 'raw upload', '#86efac', 9, 600);
+
+    // Cold pantry (object storage)
+    svg.appendChild(rs.rectangle(200, 80, 150, 70, {stroke:'#38bdf8', strokeWidth:1.9, roughness:1, fill:'#38bdf810', fillStyle:'solid'}));
+    makeTxt(svg, 275, 106, '🥶 COLD PANTRY', '#7dd3fc', 11, 800);
+    makeTxt(svg, 275, 124, 'keep the master', '#94a3b8', 9, 600);
+    makeTxt(svg, 275, 140, '(object storage)', '#94a3b8', 9, 600);
+
+    // Cooking line (transcoding) center-low
+    svg.appendChild(rs.rectangle(200, 200, 150, 86, {stroke:'#a78bfa', strokeWidth:1.9, roughness:1, fill:'#a78bfa10', fillStyle:'solid'}));
+    makeTxt(svg, 275, 224, '👨‍🍳 COOKING LINE', '#c4b5fd', 11, 800);
+    makeTxt(svg, 275, 242, 'same dish, many sizes', '#94a3b8', 9, 600);
+    makeTxt(svg, 275, 258, '🔪 chopped to morsels', '#94a3b8', 9, 600);
+    makeTxt(svg, 275, 276, '(transcode → segments)', '#94a3b8', 9, 600);
+    arrow(svg, rs, 275, 150, 275, 198, '#a78bfa');
+    makeTxt(svg, 355, 178, 'cook from master', '#c4b5fd', 9, 700, false, 'start');
+
+    // Portion tray (bitrate ladder)
+    var sizes = ['144p','480p','1080p','4K'];
+    for (var i=0;i<sizes.length;i++){
+      var yy = 192 + i*24;
+      svg.appendChild(rs.rectangle(400, yy, 70 + i*28, 18, {stroke:'#8b5cf6', strokeWidth:1.3, roughness:1, fill:'#8b5cf618', fillStyle:'solid'}));
+      makeTxt(svg, 404, yy+13, sizes[i], '#c4b5fd', 9, 700, true, 'start');
+    }
+    makeTxt(svg, 470, 184, 'bitrate ladder', '#c4b5fd', 9, 700);
+    arrow(svg, rs, 350, 243, 398, 230, '#8b5cf6');
+
+    // Trucks on corners (CDN)
+    svg.appendChild(rs.rectangle(560, 90, 280, 150, {stroke:'#fbbf24', strokeWidth:1.7, roughness:1, fill:'#fbbf2408', fillStyle:'solid'}));
+    makeTxt(svg, 700, 112, '🚚 FOOD TRUCKS ON EVERY CORNER', '#fcd34d', 11, 800);
+    makeTxt(svg, 700, 128, '(CDN edges near every viewer)', '#94a3b8', 9, 600);
+    svg.appendChild(rs.circle(610, 175, 22, {stroke:'#fbbf24', strokeWidth:1.6, roughness:1, fill:'#fbbf2420', fillStyle:'solid'}));
+    makeTxt(svg, 610, 180, '🚚', '#fcd34d', 13);
+    svg.appendChild(rs.circle(700, 175, 22, {stroke:'#fbbf24', strokeWidth:1.6, roughness:1, fill:'#fbbf2420', fillStyle:'solid'}));
+    makeTxt(svg, 700, 180, '🚚', '#fcd34d', 13);
+    svg.appendChild(rs.circle(790, 175, 22, {stroke:'#fbbf24', strokeWidth:1.6, roughness:1, fill:'#fbbf2420', fillStyle:'solid'}));
+    makeTxt(svg, 790, 180, '🚚', '#fcd34d', 13);
+    makeTxt(svg, 700, 214, 'morsels cached a block away', '#94a3b8', 9, 600);
+    arrow(svg, rs, 490, 220, 558, 175, '#fbbf24');
+    makeTxt(svg, 520, 205, 'truck it out', '#fcd34d', 9, 700);
+
+    // Diners with different plates (adaptive)
+    svg.appendChild(rs.rectangle(560, 300, 280, 86, {stroke:'#22c55e', strokeWidth:1.6, roughness:1, fill:'#22c55e08', fillStyle:'solid'}));
+    makeTxt(svg, 700, 322, '🍽️ THE WAITER SIZES YOUR PLATE', '#86efac', 11, 800);
+    makeTxt(svg, 640, 344, '📱 busy corner', '#fca5a5', 9, 700); makeTxt(svg, 640, 358, '→ small plate (240p)', '#94a3b8', 9, 600);
+    makeTxt(svg, 770, 344, '📺 clear corner', '#86efac', 9, 700); makeTxt(svg, 770, 358, '→ dinner plate (4K)', '#94a3b8', 9, 600);
+    makeTxt(svg, 700, 378, '(adaptive bitrate — the player chooses)', '#94a3b8', 9, 600);
+    arrow(svg, rs, 700, 240, 700, 298, '#22c55e');
+
+    makeTxt(svg, 440, 410, 'Keep the master · cook it in many sizes of morsels · truck them to every corner · the waiter sizes the plate to the queue', '#cbd5e1', 11, 700);
+    makeTxt(svg, 440, 430, 'pantry = object storage · cooking line = transcoding · morsels = segments · trucks = CDN · waiter = adaptive player', '#94a3b8', 10, 600);
+  }
+
+  // ── Architecture: the write & read paths ──────────────────────────────
+  function drawArchDiagram(){
+    var svg = document.getElementById('arch-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+    function box(x,y,w,h,col,fill){ svg.appendChild(rs.rectangle(x,y,w,h,{stroke:col,strokeWidth:1.7,roughness:1,fill:fill||'#1e293b',fillStyle:'solid'})); }
+
+    makeTxt(svg, 440, 22, 'UPLOAD ONCE (WRITE), WATCH A BILLION TIMES (READ)', '#e2e8f0', 14, 800);
+    makeTxt(svg, 230, 44, '— — — WRITE PATH — — —', '#a78bfa', 10, 700);
+    makeTxt(svg, 680, 44, '— — — READ PATH — — —', '#fbbf24', 10, 700);
+
+    // Creator
+    box(30, 90, 110, 54, '#22c55e', '#22c55e10');
+    makeTxt(svg, 85, 112, '👩 Creator', '#86efac', 11, 800); makeTxt(svg, 85, 130, 'uploads', '#94a3b8', 9, 500);
+
+    // Object storage (master) — center top
+    box(190, 84, 150, 60, '#38bdf8', '#38bdf810');
+    makeTxt(svg, 265, 106, '🗄️ Object storage', '#7dd3fc', 10, 800); makeTxt(svg, 265, 124, 'MASTER (blob)', '#94a3b8', 9, 500);
+    arrow(svg, rs, 140, 116, 188, 114, '#22c55e');
+    makeTxt(svg, 164, 104, 'chunked', '#86efac', 8, 700);
+
+    // Metadata DB (top right of storage)
+    box(190, 170, 150, 50, '#64748b', '#0b1120');
+    makeTxt(svg, 265, 190, '🧾 Metadata DB', '#cbd5e1', 10, 800); makeTxt(svg, 265, 207, 'title · rungs · status', '#94a3b8', 9, 500);
+    arrow(svg, rs, 265, 144, 265, 168, '#64748b');
+
+    // Queue
+    box(190, 250, 150, 48, '#a78bfa', '#a78bfa10');
+    makeTxt(svg, 265, 270, '📬 Transcode queue', '#c4b5fd', 10, 800); makeTxt(svg, 265, 287, 'one job per rung', '#94a3b8', 9, 500);
+    arrow(svg, rs, 265, 220, 265, 248, '#a78bfa');
+
+    // Worker pool
+    box(190, 330, 150, 66, '#8b5cf6', '#8b5cf610');
+    makeTxt(svg, 265, 352, '🏭 Transcode workers', '#c4b5fd', 10, 800); makeTxt(svg, 265, 370, 'parallel pool', '#94a3b8', 9, 500);
+    makeTxt(svg, 265, 386, '→ bitrate ladder', '#94a3b8', 9, 500);
+    arrow(svg, rs, 265, 298, 265, 328, '#8b5cf6');
+
+    // Segments back to object storage
+    box(30, 330, 130, 66, '#38bdf8', '#38bdf810');
+    makeTxt(svg, 95, 350, '🗄️ Segments', '#7dd3fc', 10, 800); makeTxt(svg, 95, 368, '144p…4K', '#94a3b8', 9, 500);
+    makeTxt(svg, 95, 384, '+ manifest', '#94a3b8', 9, 500);
+    arrow(svg, rs, 188, 366, 162, 366, '#8b5cf6');
+    makeTxt(svg, 95, 420, '(stored as the CDN origin)', '#94a3b8', 9, 600);
+
+    // CDN edges (read path)
+    box(470, 150, 150, 70, '#fbbf24', '#fbbf2410');
+    makeTxt(svg, 545, 174, '🚚 CDN edges', '#fcd34d', 11, 800); makeTxt(svg, 545, 192, 'cache segments', '#94a3b8', 9, 500);
+    makeTxt(svg, 545, 208, 'near every viewer', '#94a3b8', 9, 500);
+    // origin pull on miss
+    arrow(svg, rs, 470, 200, 340, 360, '#fbbf24');
+    makeTxt(svg, 372, 272, 'miss → pull once', '#fcd34d', 8, 700, false, 'start');
+
+    // Viewers
+    box(700, 90, 150, 54, '#22c55e', '#22c55e10');
+    makeTxt(svg, 775, 112, '📺 TV · fibre', '#86efac', 10, 800); makeTxt(svg, 775, 130, 'fetches 4K segs', '#94a3b8', 9, 500);
+    box(700, 170, 150, 54, '#22c55e', '#22c55e10');
+    makeTxt(svg, 775, 192, '📱 phone · 3G', '#86efac', 10, 800); makeTxt(svg, 775, 210, 'fetches 360p segs', '#94a3b8', 9, 500);
+    box(700, 250, 150, 54, '#38bdf8', '#38bdf810');
+    makeTxt(svg, 775, 272, '🎛️ ADAPTIVE PLAYER', '#7dd3fc', 9, 800); makeTxt(svg, 775, 290, 'manifest → segments', '#94a3b8', 9, 500);
+    arrow(svg, rs, 620, 170, 698, 120, '#fbbf24');
+    arrow(svg, rs, 620, 190, 698, 196, '#fbbf24');
+    arrow(svg, rs, 698, 278, 622, 210, '#38bdf8');
+    makeTxt(svg, 660, 250, 'per-segment quality', '#7dd3fc', 8, 700);
+
+    makeTxt(svg, 440, 470, 'WRITE (once, heavy): master → DB + queue → workers → segmented ladder + manifest, all in object storage.', '#c4b5fd', 10, 700);
+    makeTxt(svg, 440, 490, 'READ (a billion times, cheap): player gets the manifest, then streams segments from the nearest CDN edge — origin only on a miss.', '#fcd34d', 10, 700);
+    makeTxt(svg, 440, 512, 'Prepare the expensive thing once; make every view cheap and instant.', '#cbd5e1', 10, 700);
+  }
+
+  // ── ABR ladder in motion ──────────────────────────────────────────────
+  function drawAbrDiagram(){
+    var svg = document.getElementById('abr-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+
+    makeTxt(svg, 440, 24, 'ADAPTIVE BITRATE — SAME TIMELINE, PICK A RUNG PER SEGMENT', '#e2e8f0', 14, 800);
+
+    var rows = ['1080p','720p','480p','240p'];
+    var rowCols = ['#8b5cf6','#38bdf8','#22c55e','#fbbf24'];
+    var cols = 8;
+    var x0 = 150, y0 = 60, cw = 78, ch = 46, gap = 6;
+
+    // row labels + grid of segments
+    for (var r=0;r<rows.length;r++){
+      makeTxt(svg, x0 - 14, y0 + r*(ch+gap) + ch/2 + 4, rows[r], rowCols[r], 11, 800, true, 'end');
+      for (var c=0;c<cols;c++){
+        var x = x0 + c*(cw+0); // tight columns
+        svg.appendChild(rs.rectangle(x, y0 + r*(ch+gap), cw-6, ch, {stroke:'#334155', strokeWidth:1.1, roughness:1.1, fill:'#0b1120', fillStyle:'solid'}));
+      }
+    }
+    // column (time) labels
+    for (var c2=0;c2<cols;c2++){ makeTxt(svg, x0 + c2*cw + (cw-6)/2, y0 + rows.length*(ch+gap) + 14, 'seg '+(c2+1), '#64748b', 8, 600, true); }
+
+    // the player's chosen path: start low (240p), ramp to 1080p, drop on a dip, recover
+    // path chooses a row index per column (0=1080p top .. 3=240p bottom)
+    var path = [3, 2, 1, 0, 0, 3, 1, 0];
+    for (var c3=0;c3<cols;c3++){
+      var rr = path[c3];
+      var cx = x0 + c3*cw;
+      svg.appendChild(rs.rectangle(cx, y0 + rr*(ch+gap), cw-6, ch, {stroke:rowCols[rr], strokeWidth:2.2, roughness:1, fill:rowCols[rr]+'33', fillStyle:'solid'}));
+      makeTxt(svg, cx + (cw-6)/2, y0 + rr*(ch+gap) + ch/2 + 4, '✓ fetched', '#e2e8f0', 8, 800, true);
+    }
+    // connecting arrows along the path
+    for (var c4=0;c4<cols-1;c4++){
+      var r1 = path[c4], r2 = path[c4+1];
+      var ax = x0 + c4*cw + (cw-6);
+      var ay = y0 + r1*(ch+gap) + ch/2;
+      var bx = x0 + (c4+1)*cw;
+      var by = y0 + r2*(ch+gap) + ch/2;
+      arrow(svg, rs, ax, ay, bx, by, '#e2e8f0');
+    }
+
+    makeTxt(svg, 440, 318, 'Start low for a fast first frame → ramp up while segments download faster than they play → step down the instant the pipe narrows (seg 6) → recover.', '#cbd5e1', 10, 700);
+    makeTxt(svg, 440, 338, 'Matching segments cover the same slice of time, so switching rungs between segments is seamless.', '#94a3b8', 10, 600);
+  }
+
+  function drawAll(){ drawAnchorDiagram(); drawArchDiagram(); drawAbrDiagram(); }
+  if (document.readyState === 'complete' || document.readyState === 'interactive') {
+    setTimeout(drawAll, 0);
+  } else {
+    document.addEventListener('DOMContentLoaded', drawAll);
+  }
+})();
+</script>
+
+</body>
+</html>
