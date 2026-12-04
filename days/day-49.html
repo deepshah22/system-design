@@ -1,0 +1,1088 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Day 49: Design Dropbox / a File Storage System | System Design Mastery</title>
+  <meta name="description" content="Yesterday we chopped one giant video into segments and streamed it to the world. Today we take the chunking idea much further: syncing arbitrary files across all of a person's devices, efficiently, with version history and conflict resolution. 'Design Dropbox' turns on one primitive — the chunk. Three ideas carry the whole design. First, split every file into content-addressed chunks: a file becomes an ordered list of fixed-size blocks, and each block is named by the hash of its own bytes. Second, deduplicate and delta-sync: because a block is named by its content, the server stores each distinct block exactly once, and a client uploads only the blocks whose hashes the server does not already have — change one paragraph of a 2GB file and you upload one chunk, not two gigabytes. Third, split metadata from blocks and notify: a metadata service tracks each file's ordered chunk-list (its manifest), its versions, and its namespaces, while a separate block store holds the content-addressed chunks, and a notification service tells every other device the instant a file changes so it can pull the new manifest and download only the chunks it is missing. You'll run two live widgets — a chunk-hash-and-dedup uploader where you edit a file and watch only the changed chunks upload, and a fixed-versus-content-defined chunking lab that shows why inserting a single byte at the front of a file can force a naive design to re-upload everything — plus three Excalidraw-style diagrams of the LEGO-booklet-and-shared-brick-bin anchor, the full client-to-cloud sync architecture, and the insertion problem that content-defined chunking solves." />
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { display:flex; align-items:center; gap:.5rem; font-size:.8rem; color:var(--text-muted); margin-bottom:1.5rem; }
+    .breadcrumb a { color: var(--text-muted); } .breadcrumb a:hover { color: var(--accent-light); }
+    .breadcrumb-sep { opacity: .4; }
+    .day-meta { display:flex; align-items:center; gap:.75rem; margin-bottom:1.25rem; flex-wrap:wrap; }
+    .meta-pill { display:inline-flex; align-items:center; gap:.35rem; font-size:.75rem; font-weight:600; color:var(--text-muted); background:var(--bg-card); border:1px solid var(--border); padding:.25rem .65rem; border-radius:20px; }
+    .day-hero h1 { font-size: clamp(1.7rem, 4vw, 2.8rem); margin-bottom: 1rem; }
+    .day-hero .lead { font-size: 1.1rem; color: var(--text-secondary); max-width: 700px; margin-bottom: 1.75rem; }
+    .day-hero-actions { display:flex; gap:.75rem; flex-wrap:wrap; }
+    .page-layout { display:grid; grid-template-columns: 220px 1fr; gap:3rem; align-items:start; margin-top:2.5rem; }
+    @media (max-width: 900px) { .page-layout { grid-template-columns: 1fr; } .toc-sidebar { display:none; } }
+    .toc-sidebar { position: sticky; top: 80px; }
+    .toc-title { font-size:.7rem; font-weight:700; text-transform:uppercase; letter-spacing:.08em; color:var(--text-muted); margin-bottom:.75rem; }
+    .toc a { display:block; font-size:.8rem; color:var(--text-muted); padding:.3rem 0; border-left:2px solid transparent; padding-left:.75rem; text-decoration:none; transition:all .15s; }
+    .toc a:hover, .toc a.active { color: var(--accent-light); border-left-color: var(--accent); }
+    section { margin-bottom: 2.75rem; }
+    section h2 { font-size: 1.5rem; margin-bottom: 1rem; }
+    section h3 { font-size: 1.1rem; margin: 1.25rem 0 .6rem; }
+    section p, section li { color: var(--text-secondary); line-height: 1.75; }
+    .algo-table { width:100%; border-collapse: collapse; margin: 1rem 0; font-size: .88rem; }
+    .algo-table th, .algo-table td { border:1px solid var(--border); padding:.6rem .8rem; text-align:left; vertical-align:top; }
+    .algo-table th { background: var(--bg-secondary); }
+    .algo-table code { white-space: nowrap; }
+    .page-nav { display:flex; justify-content:space-between; padding-top:2rem; border-top:1px solid var(--border); font-size:.9rem; gap:1rem; }
+    .page-nav a { color: var(--accent); text-decoration:none; font-weight:600; }
+    .coming-soon-link { opacity: .5; pointer-events: none; }
+    .diagram-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; margin: 1rem 0; overflow-x:auto; }
+    .diagram-box svg { display:block; margin: 0 auto; }
+    .flow-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.25rem 1.5rem; margin: 1rem 0; }
+    .flow-step { display:flex; gap:.75rem; align-items:flex-start; padding:.6rem 0; border-bottom:1px dashed var(--border); }
+    .flow-step:last-child { border-bottom:none; }
+    .flow-step strong { color: var(--text-primary); }
+    .flow-step > span.n { font-weight:800; color: var(--accent-light); min-width:1.6rem; font-family:'JetBrains Mono',monospace; }
+    .pillar-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:1rem; margin:1rem 0 1.5rem; }
+    .pillar-card { background: var(--bg-card); border:1px solid var(--border); border-left-width:4px; border-radius: var(--radius); padding:1rem 1.2rem; }
+    .pillar-card.conf { border-left-color:#38bdf8; } .pillar-card.integ { border-left-color:#a78bfa; } .pillar-card.avail { border-left-color:#22c55e; } .pillar-card.amber { border-left-color:#fbbf24; }
+    .pillar-card h4 { margin:0 0 .4rem; font-size:1.02rem; display:flex; align-items:center; gap:.4rem; }
+    .pillar-card.conf h4 { color:#7dd3fc; } .pillar-card.integ h4 { color:#c4b5fd; } .pillar-card.avail h4 { color:#86efac; } .pillar-card.amber h4 { color:#fcd34d; }
+    .pillar-card p { margin:.25rem 0; font-size:.83rem; }
+    .code-label { font-size:.68rem; text-transform:uppercase; letter-spacing:.06em; color:var(--text-muted); margin:1rem 0 .1rem; font-weight:700; }
+    .mode-toggle { display:inline-flex; gap:.4rem; background:var(--bg-secondary); padding:.3rem; border-radius:10px; margin-bottom:1.1rem; border:1px solid var(--border); flex-wrap:wrap; }
+    .mode-toggle button { border:none; background:transparent; color:var(--text-muted); font-weight:700; font-size:.82rem; padding:.45rem .9rem; border-radius:7px; cursor:pointer; transition:all .15s; }
+    .mode-toggle button.active { background: var(--accent); color:#fff; }
+    .sim-panel { display:none; } .sim-panel.active { display:block; }
+    .q-status { text-align:center; font-weight:700; font-size:.88rem; padding:.55rem 1rem; border-radius: var(--radius); margin:.75rem 0 1rem; line-height:1.6; }
+    .q-status.ok { background:#22c55e18; color:#22c55e; border:1px solid #22c55e55; }
+    .q-status.warn { background:#f59e0b18; color:#fbbf24; border:1px solid #f59e0b55; }
+    .q-status.bad { background:#fb718518; color:#fb7185; border:1px solid #fb718555; }
+    .q-status.info { background:#38bdf818; color:#7dd3fc; border:1px solid #38bdf855; }
+    .sim-controls { display:flex; gap:.6rem; flex-wrap:wrap; align-items:center; margin:.5rem 0 1rem; }
+    .stat-row { display:flex; gap:.6rem; flex-wrap:wrap; margin:.9rem 0; }
+    .stat-chip { flex:1; min-width:110px; background:var(--bg-card); border:1px solid var(--border); border-radius:var(--radius); padding:.6rem .8rem; text-align:center; }
+    .stat-chip .sv { font-size:1.2rem; font-weight:800; color:var(--text-primary); font-family:'JetBrains Mono',monospace; }
+    .stat-chip .sv.good { color:#86efac; } .stat-chip .sv.warn { color:#fbbf24; } .stat-chip .sv.blue { color:#7dd3fc; } .stat-chip .sv.bad { color:#fca5a5; } .stat-chip .sv.violet { color:#c4b5fd; }
+    .stat-chip .sl { font-size:.65rem; text-transform:uppercase; letter-spacing:.04em; color:var(--text-muted); margin-top:.2rem; }
+    .rule-box { background:var(--bg-secondary); border:1px solid var(--border); border-radius:var(--radius); padding:.9rem 1.1rem; margin:1rem 0; font-size:.84rem; }
+    .rule-box code { font-family:'JetBrains Mono',monospace; color:#7dd3fc; }
+    .diagram-caption { font-size:.76rem; color:var(--text-muted); text-align:center; margin-top:.3rem; }
+    /* ── chunk / dedup widgets ─────────────────────────────────── */
+    .file-edit { width:100%; min-height:74px; background:#0b1120; border:1.5px solid var(--border); border-radius:8px; color:#e2e8f0; font-family:'JetBrains Mono',monospace; font-size:.82rem; padding:.6rem .7rem; resize:vertical; line-height:1.55; box-sizing:border-box; }
+    .file-edit:focus { outline:none; border-color:#8b5cf6; }
+    .chunk-strip { display:flex; flex-wrap:wrap; gap:5px; margin:.6rem 0; }
+    .chunk-box { font-family:'JetBrains Mono',monospace; border:1.5px solid var(--border); border-radius:6px; padding:.32rem .4rem; min-width:46px; max-width:92px; text-align:center; background:#0b1120; transition:all .18s; }
+    .chunk-box .ch-txt { color:#94a3b8; font-size:.62rem; display:block; white-space:pre; overflow:hidden; text-overflow:ellipsis; }
+    .chunk-box .ch-hash { color:#475569; font-size:.6rem; margin-top:.18rem; font-weight:700; }
+    .chunk-box.new { border-color:#8b5cf6; background:#8b5cf618; }
+    .chunk-box.new .ch-hash { color:#c4b5fd; }
+    .chunk-box.new .ch-txt { color:#cbd5e1; }
+    .chunk-box.dedup { border-color:#22c55e55; background:#22c55e10; }
+    .chunk-box.dedup .ch-hash { color:#86efac; }
+    .chunk-box.changed { border-color:#fbbf24; background:#fbbf2418; }
+    .chunk-box.changed .ch-hash { color:#fcd34d; }
+    .bin-strip { display:flex; flex-wrap:wrap; gap:4px; margin:.4rem 0 .2rem; }
+    .bin-chip { font-family:'JetBrains Mono',monospace; font-size:.62rem; color:#86efac; background:#22c55e12; border:1px solid #22c55e44; border-radius:5px; padding:.14rem .4rem; }
+    .bin-empty { font-size:.72rem; color:#475569; font-style:italic; }
+    .legend-row { display:flex; gap:1.1rem; flex-wrap:wrap; font-size:.7rem; color:var(--text-muted); margin:.5rem 0 .2rem; }
+    .legend-row span i { display:inline-block; width:11px; height:11px; border-radius:3px; margin-right:.3rem; vertical-align:middle; border:1.5px solid; font-style:normal; }
+    .legend-row i.l-new { background:#8b5cf618; border-color:#8b5cf6; }
+    .legend-row i.l-dedup { background:#22c55e10; border-color:#22c55e55; }
+    .legend-row i.l-changed { background:#fbbf2418; border-color:#fbbf24; }
+    .diagram-box svg { display:block; margin: 0 auto; }
+  </style>
+</head>
+<body>
+
+<nav class="nav">
+  <div class="container nav-inner">
+    <a href="../index.html" class="nav-logo"><span class="nav-logo-icon">⚙</span> System Design Mastery</a>
+    <div class="nav-center">
+      <div class="nav-progress-bar"><div class="nav-progress-fill"></div></div>
+      <span class="nav-progress-label">0/90 days</span>
+    </div>
+    <div class="nav-actions"><a href="../index.html" class="btn btn-ghost btn-sm">← All Days</a></div>
+  </div>
+</nav>
+
+<div class="day-hero">
+  <div class="container">
+    <div class="breadcrumb">
+      <a href="../index.html">Home</a><span class="breadcrumb-sep">/</span>
+      <a href="../index.html#phases">Phase 2: Intermediate Systems</a><span class="breadcrumb-sep">/</span>
+      <span>Day 49</span>
+    </div>
+    <div class="day-meta">
+      <span class="meta-pill">📅 Day 49 of 90</span>
+      <span class="meta-pill">⏱ ~40 min read</span>
+      <span class="meta-pill">📗 Phase 2 — Intermediate Systems</span>
+      <span class="meta-pill">🗂 Week 7 — Classic System Designs</span>
+    </div>
+    <h1>Design Dropbox<br><span style="color:var(--accent)">Chunk It, Then Sync the Difference</span></h1>
+    <p class="lead">
+      Yesterday we chopped one giant video into segments and streamed it to the world. Today we take that chunking idea much further and in a new direction:
+      <strong>syncing arbitrary files across all of your devices</strong> — a laptop, a phone, a work machine — so that an edit on one appears on the others in
+      seconds, without re-sending gigabytes, and without ever silently losing your work. “Design Dropbox” turns on a single primitive: <strong>the chunk</strong>.
+      Three ideas carry the whole design. First, <strong>split every file into content-addressed chunks</strong> — a file becomes an ordered list of fixed-size
+      blocks, and each block is <em>named by the hash of its own bytes</em>. Second, <strong>deduplicate and delta-sync</strong> — because a block is named by its
+      content, the server stores each distinct block exactly once, and a client uploads only the blocks whose hashes the server doesn't already have; change one
+      paragraph of a 2&nbsp;GB file and you upload <em>one chunk</em>, not two gigabytes. Third, <strong>split metadata from blocks and notify</strong> — a metadata
+      service tracks each file's ordered chunk-list (its <em>manifest</em>), its versions and namespaces, a separate block store holds the content-addressed chunks,
+      and a notification service tells every other device the instant a file changes so it can pull the new manifest and download only the chunks it is missing.
+      You'll run two live widgets — a chunk-hash-and-dedup uploader, and a fixed-versus-content-defined chunking lab — and study three Excalidraw-style diagrams.
+    </p>
+    <div class="day-hero-actions">
+      <button id="mark-complete-btn" class="btn btn-primary">Mark as Complete</button>
+      <a href="#practice" class="btn btn-ghost">Practice Questions</a>
+    </div>
+  </div>
+</div>
+
+<div class="container">
+  <div class="page-layout">
+
+    <aside class="toc-sidebar">
+      <nav class="toc">
+        <div class="toc-title">On this page</div>
+        <a href="#anchor">Visual Anchor</a>
+        <a href="#story">The Story</a>
+        <a href="#model">Mental Model</a>
+        <a href="#sim">Try It Yourself</a>
+        <a href="#why">Why This Problem Exists</a>
+        <a href="#design">The Design, Step by Step</a>
+        <a href="#core">The Heart: Content-Addressed Chunks</a>
+        <a href="#conflict">Versions &amp; Conflicts</a>
+        <a href="#scale">Metadata, Sync &amp; Scaling</a>
+        <a href="#tradeoffs">The Hard Parts</a>
+        <a href="#palace">Memory Palace</a>
+        <a href="#graph">Connections</a>
+        <a href="#mistakes">Common Mistakes</a>
+        <a href="#recall">Active Recall</a>
+        <a href="#realworld">Real-World Engineering</a>
+        <a href="#flashcards">Flashcards</a>
+        <a href="#practice">Memory Test</a>
+        <a href="#takeaway">Takeaway</a>
+      </nav>
+    </aside>
+
+    <main>
+
+      <section id="anchor">
+        <h2>Visual Memory Anchor</h2>
+        <div class="anchor-card">
+          <div class="anchor-emoji">🧱 📓 🗃️ 🔔</div>
+          <div class="anchor-text">
+            <h4>Picture this</h4>
+            <p>Picture a world where everyone builds <strong>LEGO models</strong> instead of saving files, and there is one enormous, shared
+            <strong>brick bin</strong> in the middle of town. Here's the rule that makes everything work: <em>every brick has its exact shape stamped on it as a
+            number</em> — two bricks with the same number are guaranteed to be identical, and two different bricks always get different numbers. (That stamp is a
+            <strong>hash</strong> of the brick's bytes, and the bin is <strong>content-addressed block storage</strong>.)</p>
+            <p>Your model isn't stored as a solid lump. Instead you keep a thin <strong>instruction booklet</strong> that just lists brick numbers in order:
+            “brick&nbsp;A7, brick&nbsp;3F, brick&nbsp;A7, brick&nbsp;9C.” That booklet is the <strong>file's manifest</strong> — the ordered list of chunk hashes.
+            To share your model with a friend, you don't ship a box of bricks — you hand them the <em>booklet</em>. They read it, walk to the shared bin, and grab
+            <strong>only the bricks they don't already own</strong>. If they already have an A7 from some other model, they reuse it. That's
+            <strong>deduplication and delta download</strong> in one move.</p>
+            <p>Now edit your model — swap one brick on page two. You write a <em>new booklet</em> (it differs by one line) and drop the one genuinely new brick into
+            the shared bin. Everything else is already there. That's <strong>delta upload</strong>: a one-brick change costs one brick, never the whole model. A
+            <strong>librarian</strong> (the <strong>metadata service</strong>) keeps everyone's booklets and their past editions, and rings a <strong>bell</strong>
+            (the <strong>notification service</strong>) whenever a booklet changes, so every friend's device knows to re-read the booklet and fetch just the new
+            bricks. Hold the whole picture: <strong>numbered bricks in one shared bin (dedup), a thin booklet of brick-numbers per file (the manifest), grab/send
+            only the bricks that are new (delta sync), a librarian keeping editions (versions) and a bell that says “re-read me” (notify).</strong> That town
+            <em>is</em> Dropbox.</p>
+          </div>
+        </div>
+
+        <div class="diagram-box">
+          <svg id="anchor-diagram" width="880" height="470" viewBox="0 0 880 470"></svg>
+          <div class="diagram-caption">The shared brick bin: files are booklets of numbered bricks, identical bricks are stored once, and sharing or editing moves only the bricks that are genuinely new.</div>
+        </div>
+      </section>
+
+      <section id="story">
+        <h2>The Story</h2>
+        <div class="story-box">
+          <p>
+            <span class="story-character">Priya</span> was asked to “design Dropbox,” and her first instinct was the obvious one: a <code>files</code> table, and when
+            a file changes, the client <strong>uploads the whole file</strong> to object storage and the server overwrites the old copy. It worked beautifully in the
+            demo — a 20&nbsp;KB text note synced instantly. Then the interviewer leaned in. “I'm editing a 2&nbsp;GB video project file. I fix one typo in the project
+            name and hit save. Then I do that fifty times an hour. And I have it open on three machines.”
+          </p>
+          <p>
+            Priya's design fell apart in three places at once. First, <strong>the network</strong>: re-uploading 2&nbsp;GB for a one-byte change is absurd — fifty
+            saves an hour is 100&nbsp;GB of upload for maybe a few kilobytes of real change. Second, <strong>storage</strong>: if every version is a full copy, and
+            millions of users keep the same stock video, the same PDF, the same app installer, she'd store the identical bytes over and over. Third,
+            <strong>the three machines</strong>: when two of them edit while offline and both come back, whichever uploaded last would silently stomp the other's work.
+            A file-sync product that loses your work is worse than useless.
+          </p>
+          <p>
+            So Priya rebuilt it around one primitive — <strong>the chunk</strong>. Every file is split into blocks, and each block is named by the <strong>hash of its
+            own bytes</strong>, so identical bytes always get the same name. The server stores each distinct block <strong>exactly once</strong> (that kills the
+            duplicate-storage problem across versions <em>and</em> across users). To sync, the client computes its chunk list and asks the server “which of these
+            hashes do you already have?” — then uploads <strong>only the missing blocks</strong> (that kills the 2&nbsp;GB-for-a-typo problem: one changed chunk, a
+            few kilobytes). The file's <strong>manifest</strong> — the ordered list of chunk hashes plus version info — lives in a <strong>metadata service</strong>,
+            separate from the blocks. And a <strong>notification service</strong> tells the other two machines “this file changed” so they pull the new manifest and
+            download just the chunks they're missing. For the offline-edit clash, she refused to let anyone's work vanish: the loser becomes a
+            <strong>“conflicted copy,”</strong> kept side by side. One primitive — a content-addressed chunk — and all three problems dissolve at once.
+          </p>
+        </div>
+      </section>
+
+      <section id="model">
+        <div class="model-card">
+          <div class="model-label">What should stay in your head</div>
+          <div class="model-statement">A file-sync system rests on three moves. <strong>(1) Split every file into content-addressed chunks:</strong> a file becomes an
+          <em>ordered list of blocks</em>, and each block is named by the <strong>hash of its bytes</strong> (e.g. SHA-256) — so a block's name <em>is</em> its content.
+          <strong>(2) Deduplicate and delta-sync:</strong> the block store keeps each distinct hash exactly once, and a client uploads (or downloads) <em>only the
+          chunks whose hashes are missing</em> — a one-paragraph edit to a huge file moves one chunk, not the whole file, and identical files across users cost storage
+          once. <strong>(3) Split metadata from blocks, and notify:</strong> a <strong>metadata service</strong> holds each file's <em>manifest</em> (its ordered chunk
+          hashes), its version history and namespaces; a separate <strong>block store</strong> (object storage) holds the chunks; and a <strong>notification
+          service</strong> tells other devices to re-pull the manifest and fetch missing chunks. One-line test: <em>a file is a recipe of content-named chunks — share
+          the recipe, move only the ingredients the other side is missing, keep every edition, and never silently overwrite.</em></div>
+        </div>
+      </section>
+
+      <section id="sim">
+        <h2>Try It Yourself — Chunk a File, Then Sync Only the Difference</h2>
+        <div class="sim-box">
+          <p>Two working demos for the two ideas that make file-sync <em>work</em>. In <strong>Chunk &amp; Dedup</strong> you edit a file, watch it split into
+          content-named chunks, and sync it to the cloud — then edit it again and watch only the <em>changed</em> chunk upload while everything else is recognised as
+          “already stored.” In <strong>Chunking Lab</strong> you insert text at the <em>front</em> of a file and see the difference between naive
+          <strong>fixed-size</strong> chunking (where everything shifts and nearly every chunk must be re-uploaded) and <strong>content-defined</strong> chunking
+          (where the boundaries re-align to the content, so only the chunk near the edit changes).</p>
+
+          <div class="mode-toggle" id="mode-toggle">
+            <button class="active" data-mode="dedup">🧱 Chunk &amp; Dedup</button>
+            <button data-mode="cdc">🔬 Chunking Lab</button>
+          </div>
+
+          <!-- ───────────── WIDGET 1: CHUNK & DEDUP ───────────── -->
+          <div class="sim-panel active" id="panel-dedup">
+            <p style="font-size:.82rem;color:var(--text-muted);margin:.2rem 0 .4rem;">Edit the file below. It's split into fixed <strong>12-character chunks</strong>,
+            each named by a short hash of its bytes. Press <strong>Sync</strong>: only chunks whose hash isn't already in the cloud get uploaded.</p>
+            <textarea id="d-file" class="file-edit" spellcheck="false">Project plan v1.
+Ship the beta on Friday.
+Owner: Priya. Status: on track.</textarea>
+
+            <div class="legend-row">
+              <span><i class="l-new"></i>new — must upload</span>
+              <span><i class="l-dedup"></i>already in cloud — skip</span>
+            </div>
+            <div class="code-label">File → chunks (named by content hash)</div>
+            <div class="chunk-strip" id="d-chunks"></div>
+
+            <div class="code-label">Block store in the cloud (each distinct hash stored once)</div>
+            <div class="bin-strip" id="d-bin"><span class="bin-empty">empty — nothing synced yet</span></div>
+
+            <div class="stat-row">
+              <div class="stat-chip"><div class="sv" id="d-total">0</div><div class="sl">chunks in file</div></div>
+              <div class="stat-chip"><div class="sv violet" id="d-pending">0</div><div class="sl">new to upload</div></div>
+              <div class="stat-chip"><div class="sv good" id="d-blocks">0</div><div class="sl">blocks in cloud</div></div>
+              <div class="stat-chip"><div class="sv blue" id="d-saved">0 B</div><div class="sl">uploaded last sync</div></div>
+            </div>
+
+            <div class="sim-controls">
+              <button class="btn btn-primary btn-sm" id="d-sync">☁️ Sync to cloud</button>
+              <button class="btn btn-outline btn-sm" id="d-reset">↺ Reset the cloud</button>
+            </div>
+            <div class="q-status info" id="d-status">Press “Sync to cloud” to upload this file for the first time. Then change one line and sync again.</div>
+          </div>
+
+          <!-- ───────────── WIDGET 2: CHUNKING LAB ───────────── -->
+          <div class="sim-panel" id="panel-cdc">
+            <p style="font-size:.82rem;color:var(--text-muted);margin:.2rem 0 .4rem;">This file is already synced (all chunks green). Press <strong>Insert at the
+            front</strong> to prepend a word — exactly the kind of edit that shifts everything downstream — then compare how the two chunking strategies cope.
+            <strong>Green</strong> = a chunk whose hash the cloud already has (free); <strong>amber</strong> = a chunk that changed and must be re-uploaded.</p>
+
+            <div class="mode-toggle" id="cdc-strategy" style="margin-top:.2rem;">
+              <button class="active" data-strat="fixed">📏 Fixed-size chunks</button>
+              <button data-strat="cdc">🌊 Content-defined chunks</button>
+            </div>
+
+            <div class="code-label">Current file, chunked with the selected strategy</div>
+            <div class="chunk-strip" id="c-chunks"></div>
+
+            <div class="legend-row">
+              <span><i class="l-dedup"></i>reused — already in cloud</span>
+              <span><i class="l-changed"></i>changed — must re-upload</span>
+            </div>
+
+            <div class="stat-row">
+              <div class="stat-chip"><div class="sv" id="c-total">0</div><div class="sl">chunks total</div></div>
+              <div class="stat-chip"><div class="sv good" id="c-reused">0</div><div class="sl">reused (free)</div></div>
+              <div class="stat-chip"><div class="sv warn" id="c-changed">0</div><div class="sl">re-uploaded</div></div>
+              <div class="stat-chip"><div class="sv bad" id="c-pct">0%</div><div class="sl">of file re-sent</div></div>
+            </div>
+
+            <div class="sim-controls">
+              <button class="btn btn-primary btn-sm" id="c-insert">⬅️ Insert "DRAFT " at the front</button>
+              <button class="btn btn-outline btn-sm" id="c-reset">↺ Reset file</button>
+            </div>
+            <div class="q-status info" id="c-status">The file is synced. Insert at the front, then switch strategies to compare the damage.</div>
+          </div>
+        </div>
+      </section>
+
+      <section id="why">
+        <h2>Why This Problem Exists</h2>
+        <p>A video platform (Day&nbsp;48) was defined by <em>one huge write, billions of reads</em>, of an <em>immutable</em> file. File-sync is almost the opposite:
+        files are <strong>small-ish, mutable, and constantly re-saved</strong>, and the same file lives on <strong>many devices at once</strong> that each both read
+        and write. That combination creates four pressures at the same time, and the naive “upload the whole file on every save” design fails each one:</p>
+        <div class="pillar-grid">
+          <div class="pillar-card conf"><h4>📝 Tiny edits to big files</h4><p>You change a project name in a 2&nbsp;GB file. Re-uploading 2&nbsp;GB for a few bytes of
+          real change is intolerable on any real network. <strong>The fix:</strong> move only the <em>difference</em> — split into chunks and send just the ones that
+          changed (<strong>delta sync</strong>).</p></div>
+          <div class="pillar-card integ"><h4>🗃️ The same bytes, everywhere</h4><p>Millions of users keep the same installer, the same stock video, the same shared
+          deck; and every version you keep is mostly identical to the last. Storing each copy in full is enormous waste. <strong>The fix:</strong> name each block by
+          its content and store each distinct block <em>once</em> (<strong>deduplication</strong>).</p></div>
+          <div class="pillar-card avail"><h4>🔔 Many devices, fast</h4><p>An edit on the laptop must appear on the phone in seconds — but the phone can't poll
+          “anything new?” every second for every file. <strong>The fix:</strong> a <strong>notification service</strong> pushes “file X changed” so devices pull on
+          demand, then download only missing chunks.</p></div>
+          <div class="pillar-card amber"><h4>⚔️ Offline edits collide</h4><p>Two devices edit the same file while offline, then both reconnect. A last-writer-wins
+          overwrite silently destroys someone's work. <strong>The fix:</strong> <strong>versioned metadata</strong> and, on a true clash, keep <em>both</em> as a
+          <strong>conflicted copy</strong> — never lose data.</p></div>
+        </div>
+        <p>Notice that the <em>first two</em> pressures are solved by the <strong>exact same idea</strong>: name a block by the hash of its content. Delta sync
+        (“only send chunks whose hash is missing”) and dedup (“store each hash once”) are two faces of <strong>content-addressed storage</strong>. That's why the
+        chunk is the primitive the whole system is built on.</p>
+      </section>
+
+      <section id="design">
+        <h2>The Design, Step by Step</h2>
+        <p>Four pieces, cleanly separated: the <strong>client</strong> (watches, chunks, hashes), the <strong>metadata service</strong> (manifests, versions,
+        namespaces), the <strong>block store</strong> (content-addressed chunks, object storage), and the <strong>notification service</strong> (tells other devices
+        to sync). Here is the full round trip when you save a file.</p>
+
+        <div class="flow-box">
+          <div class="flow-step"><span class="n">1</span><div><strong>Watch &amp; chunk (client).</strong> A background daemon notices the file changed. It splits
+          the file into blocks and computes each block's <strong>hash</strong> — producing an ordered list of chunk hashes (the new <em>manifest</em>). Hashing is
+          what makes a block's name equal to its content.</div></div>
+          <div class="flow-step"><span class="n">2</span><div><strong>Ask “what's missing?” (client → metadata/block store).</strong> The client sends the list of
+          hashes and asks which ones the cloud doesn't already have. The answer is usually tiny — for a small edit, just the one or two changed chunks.</div></div>
+          <div class="flow-step"><span class="n">3</span><div><strong>Upload only the new blocks (client → block store).</strong> The client uploads just the missing
+          chunks to object storage, each stored under its hash. Everything unchanged is <em>already there</em> and is never sent.</div></div>
+          <div class="flow-step"><span class="n">4</span><div><strong>Commit the new version (client → metadata service).</strong> Once the blocks are safely stored,
+          the client commits the new manifest as a <em>new version</em> of the file. The commit is the atomic moment the file “officially” changed; the metadata
+          service keeps the old manifest too, so you have history.</div></div>
+          <div class="flow-step"><span class="n">5</span><div><strong>Notify the other devices (metadata → notification service).</strong> The service pushes “file X
+          now at version N” to every other device in that account over a long-lived connection (Day&nbsp;20).</div></div>
+          <div class="flow-step"><span class="n">6</span><div><strong>Pull the manifest, download the diff (other device).</strong> Each notified device fetches the new
+          manifest, compares it to the chunks it already has locally, and downloads <strong>only the missing chunks</strong> from the block store (served fast,
+          often through a CDN). It reassembles the file from the recipe. Sync complete.</div></div>
+        </div>
+
+        <div class="rule-box">
+          The shape to remember: <code>client chunks + hashes</code> → <code>"which hashes are new?"</code> → <code>upload only those blocks</code> →
+          <code>commit new manifest version</code> → <code>notify others</code> → <code>others pull manifest + download missing blocks</code>.
+          <strong>Blocks flow through the content-addressed store; manifests and versions flow through metadata; the notifier just says “go sync.”</strong>
+        </div>
+
+        <div class="diagram-box">
+          <svg id="arch-diagram" width="880" height="560" viewBox="0 0 880 560"></svg>
+          <div class="diagram-caption">The sync architecture: the client chunks and hashes, uploads only missing blocks to content-addressed storage, commits a new manifest version to metadata, and the notifier triggers every other device to pull the manifest and fetch just the chunks it lacks.</div>
+        </div>
+      </section>
+
+      <section id="core">
+        <h2>The Heart: Content-Addressed Chunks</h2>
+        <p>Everything above hangs on one decision — <strong>name each block by the hash of its own bytes</strong>. It sounds like a small implementation detail. It is
+        the whole system. Compare the naive and the content-addressed design:</p>
+        <table class="algo-table">
+          <tr><th></th><th>Naive: whole-file, named by path</th><th>Content-addressed chunks</th></tr>
+          <tr><td><strong>One-byte edit to a 2&nbsp;GB file</strong></td><td>Re-upload 2&nbsp;GB.</td><td>Re-upload <strong>one chunk</strong> (a few KB). Only the
+          hash of the changed block differs.</td></tr>
+          <tr><td><strong>Two users keep the same file</strong></td><td>Stored twice — double the bytes.</td><td>Identical blocks share a hash → stored
+          <strong>once</strong>. Dedup across users for free.</td></tr>
+          <tr><td><strong>Keeping 100 versions</strong></td><td>100 full copies.</td><td>100 manifests + only the blocks that actually differ between
+          versions.</td></tr>
+          <tr><td><strong>Integrity check</strong></td><td>Trust the bytes; a corrupted upload is invisible.</td><td>The hash <em>is</em> the name — re-hash on
+          download and you've verified the block is exactly right.</td></tr>
+          <tr><td><strong>Cost</strong></td><td>Simple to build.</td><td>Metadata overhead (a manifest per file/version) + the chunking CPU — a trade you gladly
+          make.</td></tr>
+        </table>
+        <h3>Why split metadata from blocks?</h3>
+        <p>Because they have completely different shapes. <strong>Blocks</strong> are large, immutable, write-once, read-many, and cacheable — a perfect fit for
+        object storage and a CDN, exactly like Day&nbsp;48's video segments. <strong>Metadata</strong> (manifests, versions, who-owns-what, who-shared-with-whom) is
+        small, structured, frequently queried, and needs transactions — a perfect fit for a database. Mixing them would ruin both. The manifest is the thin,
+        queryable <em>recipe</em>; the blocks are the heavy, dumb <em>ingredients</em>.</p>
+        <div class="rule-box">
+          A file's manifest is just <code>[hash₀, hash₁, hash₂, …]</code> plus a version number. To <em>be</em> the file you fetch each hash from the block store and
+          concatenate. <strong>The recipe is small enough to version cheaply; the ingredients are shared, so you rarely fetch many.</strong>
+        </div>
+      </section>
+
+      <section id="conflict">
+        <h2>Versions &amp; Conflicts</h2>
+        <p>Because metadata keeps every manifest, <strong>version history</strong> is almost free — “restore to yesterday” just points the file at an older manifest,
+        and the blocks it references are still in the store. The genuinely hard case is the <strong>conflict</strong>: two devices edit the same file based on the
+        same starting version, both while offline, then both reconnect and try to commit.</p>
+        <p>You cannot let last-writer silently win — that destroys the first person's work, which for a file-sync product is a cardinal sin. The standard move is
+        <strong>detect-and-preserve</strong>: when a device tries to commit a new version but the file has <em>already</em> moved past the version it started from, the
+        server refuses the silent overwrite. The client keeps both: one file stays the server's version, the other is saved as <strong>“filename (Priya's conflicted
+        copy).ext.”</strong> No merge magic, no lost bytes — a human decides. (Collaborative editors like Google Docs go further with operational transforms / CRDTs
+        from Day&nbsp;36 to merge character-by-character, but plain file-sync deliberately keeps it simple and safe.)</p>
+        <div class="rule-box">
+          Conflict rule: a commit must say <em>which version it's based on</em>. If the file has moved on since then, <strong>don't overwrite — fork a conflicted
+          copy</strong>. Losing a byte of someone's work is never an acceptable outcome.
+        </div>
+      </section>
+
+      <section id="scale">
+        <h2>Metadata, Sync &amp; Scaling</h2>
+        <p>Always <strong>estimate first</strong> (Day&nbsp;30). Say 500&nbsp;million users, a few hundred billion files, chunks of ~4&nbsp;MB. The <em>bytes</em> live
+        in object storage sized for exabytes — that part is “just” a very large block store. The pressure that actually shapes the system is the
+        <strong>metadata</strong>: hundreds of billions of tiny manifest/version rows, read and written constantly, which must be <strong>sharded</strong>
+        (Day&nbsp;13) — typically by user or namespace, so one person's files cluster together — and cached hot (Day&nbsp;6).</p>
+        <h3>The notification channel</h3>
+        <p>Devices must learn about changes in seconds without hammering the server. So each online client holds a <strong>long-lived connection</strong> (long-poll
+        or WebSocket, Day&nbsp;20) to a notification service that pushes a tiny “account X changed, go sync” signal. The client then does the real work against
+        metadata and the block store. Keep the notification dumb and cheap; let the heavy lifting be pull-based and chunked.</p>
+        <h3>Reads ride the same CDN instinct</h3>
+        <p>Downloading chunks is a read of immutable, content-named, cacheable objects — the <strong>exact</strong> read pattern that made the CDN the hero of
+        Day&nbsp;48. Popular shared files (a company's onboarding video, a viral PDF) get their chunks cached at the edge; the origin block store is touched only on
+        a miss. Dedup makes this even better: a wildly-shared file is <em>one</em> set of blocks that the whole world warms into cache together.</p>
+        <div class="rule-box">
+          Scaling split: <strong>blocks</strong> → object storage + CDN, sized for raw bytes and read bandwidth. <strong>Metadata</strong> → sharded, cached database,
+          sized for billions of tiny rows and high query rate. <strong>Notifications</strong> → millions of cheap long-lived connections pushing “go sync.”
+        </div>
+      </section>
+
+      <section id="tradeoffs">
+        <h2>The Hard Parts</h2>
+        <div class="pillar-grid">
+          <div class="pillar-card amber"><h4>🌊 The insertion problem</h4><p>With <strong>fixed-size</strong> chunks, inserting a byte at the <em>front</em> shifts
+          every boundary downstream — so every chunk's content (and hash) changes, and you re-upload the whole file. The deep fix is <strong>content-defined
+          chunking</strong>: pick boundaries by a rolling hash of the local bytes, so after an insertion the boundaries <em>re-align</em> to the same content and only
+          the chunk near the edit changes. (Play with this in the Chunking Lab above.) The cost: variable chunk sizes and more CPU to find boundaries.</p></div>
+          <div class="pillar-card conf"><h4>📏 Chunk-size tradeoff</h4><p>Small chunks → better dedup and finer deltas, but a <em>fatter manifest</em> and more
+          per-block overhead. Large chunks → tiny manifests but coarse deltas (a small edit dirties a big block). Real systems pick a few MB as a compromise, tuned
+          per workload.</p></div>
+          <div class="pillar-card integ"><h4>🧩 Commit ordering &amp; atomicity</h4><p>You must upload all blocks <em>before</em> committing the manifest, or a device
+          could fetch a manifest pointing at a block that isn't stored yet. The commit is the single atomic “it changed now” step; garbage-collecting blocks that no
+          manifest references anymore is a careful, delayed background job.</p></div>
+          <div class="pillar-card avail"><h4>📁 Small files &amp; sync storms</h4><p>A folder of 100,000 tiny files is dominated by <em>metadata</em>, not bytes —
+          batch the manifests. And when one shared folder changes, thousands of devices get notified at once; without care that's a thundering-herd
+          (Day&nbsp;42) — stagger and coalesce the pulls.</p></div>
+        </div>
+        <div class="diagram-box">
+          <svg id="cdc-diagram" width="880" height="360" viewBox="0 0 880 360"></svg>
+          <div class="diagram-caption">The insertion problem: a single word added at the front shifts every fixed-size boundary (re-upload everything), but content-defined boundaries re-align to the content so only the edited chunk changes.</div>
+        </div>
+        <p>There's also the <strong>security</strong> angle that dedup creates: if the server dedups across <em>all</em> users by plaintext hash, then uploading a file
+        and watching whether it's “instantly synced” can reveal whether someone else already has that exact file. Privacy-sensitive systems dedup only within a user,
+        or encrypt per-user so hashes don't collide across accounts — a real tension between <em>saving storage</em> and <em>leaking information</em>.</p>
+      </section>
+
+      <section id="palace">
+        <h2>Memory Palace</h2>
+        <p>Leave Day&nbsp;48's <strong>master kitchen</strong> — one huge meal cooked once and trucked everywhere — and walk into the <strong>LEGO town</strong>. The
+        whole street shares one giant <strong>brick bin</strong> where every brick is stamped with its exact shape-number (content-addressed block storage, dedup).
+        Nobody stores models as lumps; everyone keeps thin <strong>instruction booklets</strong> listing brick-numbers in order (manifests). To share or edit a model,
+        you move only the bricks that are genuinely new (delta sync), the <strong>librarian</strong> files every edition of every booklet (versions), and a
+        <strong>bell</strong> rings whenever a booklet changes so friends re-read it and grab the missing bricks (notify + pull). If two people edit the same model
+        apart and both come back, the librarian refuses to shred one — she shelves <strong>both</strong> (conflicted copy).</p>
+        <p>Signpost ahead — <strong>Day&nbsp;50: Design a Notification System</strong>: today a bell quietly told your other devices to sync; next we build that bell
+        into a real product — pushing emails, SMS, and mobile pushes to millions of users reliably, with fan-out, templating, rate-limits and retries.</p>
+      </section>
+
+      <section id="graph">
+        <h2>Connection Graph</h2>
+        <div class="graph-row">
+          <span class="graph-node dim">Design: Video Platform (Day 48)</span><span class="graph-arrow">→</span>
+          <span class="graph-node">Design: Dropbox / File Storage (today)</span><span class="graph-arrow">→</span>
+          <span class="graph-node dim">Design: Notification System (Day 50)</span>
+        </div>
+        <div class="graph-row" style="margin-top:.5rem;">
+          <span class="graph-node">Today builds on…</span><span class="graph-arrow">→</span>
+          <span class="graph-node dim">CDNs (Day 4)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Caching (Day 6)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Indexing / Hashing (Day 11)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Sharding (Day 13)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">WebSockets (Day 20)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Estimation (Day 30)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Video Platform (Day 48)</span>
+        </div>
+        <p>Today is the fifth <strong>Classic System Design</strong> of Week&nbsp;7, and the natural sequel to Day&nbsp;48: there we chopped a video into
+        <em>segments</em>; here we chop every file into <em>chunks</em> — the same “don't move the whole thing, move pieces” instinct, now aimed at mutation and sync
+        instead of streaming. The block store is <strong>object storage fronted by a CDN (Days&nbsp;4&amp;6)</strong>, because chunks are immutable, content-named,
+        cacheable objects — the identical read pattern. Content-addressing is <strong>hashing (Day&nbsp;11)</strong> used as a <em>name</em>. The metadata tier is a
+        <strong>sharded, cached database (Day&nbsp;13)</strong>; the notification channel is a <strong>long-lived connection (Day&nbsp;20)</strong>; sizing the whole
+        thing is <strong>back-of-envelope estimation (Day&nbsp;30)</strong>. Conflict handling previews the collaborative-merge world of <strong>CRDTs
+        (Day&nbsp;36)</strong>, and the bell that triggers sync becomes <strong>Day&nbsp;50's Notification System</strong>.</p>
+      </section>
+
+      <section id="mistakes">
+        <h2>Common Mistakes &amp; Misconceptions</h2>
+        <table class="algo-table">
+          <tr><th>The misconception</th><th>The reality</th></tr>
+          <tr><td>"On every save, upload the whole file."</td><td>A one-byte edit shouldn't cost gigabytes. Split into chunks and upload <strong>only the chunks whose
+          hash the cloud doesn't already have</strong> — delta sync.</td></tr>
+          <tr><td>"Name a block by the file and position."</td><td>Then identical bytes get different names and you lose dedup and integrity. Name each block by the
+          <strong>hash of its content</strong> — the name <em>is</em> the content.</td></tr>
+          <tr><td>"Store the file bytes in the metadata database."</td><td>Blocks are big, immutable, cacheable → <strong>object storage</strong>. Metadata is small,
+          structured, transactional → <strong>database</strong>. Keep them apart.</td></tr>
+          <tr><td>"Last write wins — just overwrite."</td><td>That silently destroys someone's offline work. Commits say which version they're based on; a true clash
+          forks a <strong>conflicted copy</strong>. Never lose data.</td></tr>
+          <tr><td>"Poll the server for changes."</td><td>Millions of devices polling per file is a firehose. A <strong>notification service</strong> pushes a cheap
+          “go sync” over a long-lived connection; the client pulls on demand.</td></tr>
+          <tr><td>"Fixed-size chunks are fine."</td><td>Insert a byte at the front and every boundary shifts → the whole file re-uploads. <strong>Content-defined
+          chunking</strong> re-aligns boundaries to content so only the edited region changes.</td></tr>
+          <tr><td>"Commit the manifest, then upload blocks."</td><td>Backwards — a device could fetch a manifest pointing at missing bytes. Upload
+          <strong>all blocks first</strong>, then commit the new version atomically.</td></tr>
+        </table>
+      </section>
+
+      <section id="recall">
+        <h2>Active Recall</h2>
+        <div class="recall-box">
+          <div class="recall-q recall-toggle">❓ You're designing Dropbox. (1) Your v1 uploads the whole file on every save — name the three ways that breaks and the
+          one idea that fixes the first two. (2) Someone edits a 2&nbsp;GB file's title and saves; walk the sync from their laptop to their phone. (3) Two offline
+          devices edit the same file and both reconnect — what happens? (click to reveal)</div>
+          <div class="recall-answer"><strong>(1) Three breaks.</strong> (a) Re-uploading 2&nbsp;GB for a tiny edit wastes the network; (b) storing the same bytes for
+          every user and every version wastes storage; (c) a last-writer overwrite loses offline work. The single idea that dissolves (a) and (b) is
+          <strong>content-addressed chunking</strong>: name each block by the hash of its bytes, so you store each distinct block once (dedup) and upload only the
+          blocks whose hash is missing (delta sync).
+          <br><br><strong>(2) Delta sync.</strong> The laptop re-chunks the file, finds that only the chunk holding the title changed, uploads <strong>just that one
+          block</strong> to the block store, then commits a new <strong>manifest version</strong> to the metadata service. The notification service pushes “this file
+          changed” to the phone; the phone pulls the new manifest, sees it already has every chunk except the one new block, downloads <strong>that single
+          block</strong> from the store (likely via CDN), and reassembles the file. Seconds, not gigabytes.
+          <br><br><strong>(3) Conflicted copy.</strong> Each commit declares the version it was based on. The second device to commit finds the file has already moved
+          past that version, so the server refuses to silently overwrite — it keeps both, saving the loser as a <strong>“(conflicted copy)”</strong>. A human decides;
+          no bytes are lost.</div>
+        </div>
+      </section>
+
+      <section id="realworld">
+        <h2>Real-World Engineering</h2>
+        <div class="realworld-grid">
+          <div class="realworld-card"><div class="rw-company">📦 Dropbox</div><p>The canonical design: files split into ~4&nbsp;MB <strong>blocks</strong> stored
+          content-addressed, a <strong>metadata service</strong> tracking namespaces and versions, and delta sync so only changed blocks move. Dropbox famously built
+          its own exabyte-scale block store (<em>Magic Pocket</em>) and runs a notification service to push “go sync” to connected clients.</p></div>
+          <div class="realworld-card"><div class="rw-company">🧬 Git</div><p>Pure content-addressed storage: every file (“blob”), directory (“tree”) and commit is
+          named by the <strong>hash of its content</strong>. A commit is a manifest of hashes; unchanged files across commits share the same blob. Branching and
+          history are nearly free for exactly the reasons above — you built a tiny Git today without noticing.</p></div>
+          <div class="realworld-card"><div class="rw-company">💾 rsync &amp; Backups</div><p><strong>rsync</strong> pioneered rolling-hash delta transfer — send only
+          the changed regions of a file. Deduplicating backup systems (Borg, Restic, Time Machine-style tools) use <strong>content-defined chunking</strong> so a daily
+          backup stores only the chunks that actually changed since yesterday.</p></div>
+          <div class="realworld-card"><div class="rw-company">☁️ Google Drive / iCloud</div><p>Same skeleton at consumer scale — chunked uploads, server-side dedup,
+          versioned metadata, and a push channel to keep every device in sync. The product differences (collaborative editing, selective sync, smart offline) are
+          layers on top of this content-addressed core.</p></div>
+        </div>
+      </section>
+
+      <section id="flashcards">
+        <h2>Flashcards (Spaced Repetition)</h2>
+        <div class="flashcard">
+          <div class="fc-q">Q: In one sentence, what are the three core moves of a file-sync system?</div>
+          <div class="fc-a">A: <strong>Split each file into content-addressed chunks</strong> (block named by the hash of its bytes), <strong>deduplicate and
+          delta-sync</strong> (store each distinct block once; upload/download only missing hashes), and <strong>split metadata from blocks and notify</strong>
+          (manifests + versions in a DB, chunks in object storage, a push channel saying “go sync”).</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: What does "content-addressed" mean, and why is it the whole system?</div>
+          <div class="fc-a">A: A block's <em>name is the hash of its own bytes</em>. That one choice gives you <strong>dedup</strong> (identical bytes → same name →
+          stored once), <strong>delta sync</strong> (only upload hashes the server lacks), <strong>cheap versions</strong> (manifests share unchanged blocks), and
+          <strong>integrity</strong> (re-hash to verify). Delta sync and dedup are two faces of the same idea.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: What is a file's "manifest"?</div>
+          <div class="fc-a">A: The file's recipe — the <strong>ordered list of its chunk hashes</strong> plus a version number. It lives in the metadata service (not
+          the block store). To reconstruct the file you fetch each hash's block and concatenate. Manifests are small, so versioning them is cheap.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: Why do fixed-size chunks struggle with inserts, and what fixes it?</div>
+          <div class="fc-a">A: Inserting bytes at the front shifts every fixed boundary, so every chunk's content (and hash) changes → the whole file re-uploads.
+          <strong>Content-defined chunking</strong> places boundaries using a rolling hash of local bytes, so after an insert the boundaries re-align to the same
+          content and only the chunk near the edit changes.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: Two devices edit the same file offline, then reconnect. What should happen?</div>
+          <div class="fc-a">A: Never last-writer-wins. Each commit declares the version it's based on; if the file already moved past that version, the server refuses
+          the silent overwrite and keeps <strong>both</strong> — the loser becomes a <strong>conflicted copy</strong> for a human to resolve. No bytes are
+          lost.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+      </section>
+
+      <section id="practice">
+        <h2>Memory Test — Answer Without Looking Up</h2>
+        <ul class="memtest-list">
+          <li>What does it mean to name a block by its content, and which four properties does that one choice buy you?</li>
+          <li>Walk the full sync: from saving a file on one device to it appearing on another. Where do blocks go, where do manifests go, and what does the notifier do?</li>
+          <li>Why keep metadata and blocks in separate systems? Give the shape of each and the storage each fits.</li>
+          <li>Explain delta sync <em>and</em> deduplication as two faces of the same idea.</li>
+          <li>What is the insertion problem with fixed-size chunks, and how does content-defined chunking solve it?</li>
+          <li>How are versions and conflicts handled so that no one's work is ever silently lost?</li>
+          <li>Name two hard parts (chunk-size tradeoff / commit ordering / small-file storms / dedup privacy leak) and how each is handled.</li>
+        </ul>
+      </section>
+
+      <section id="takeaway">
+        <div class="takeaway-box">
+          If you only remember one thing: <strong>a file-sync system is built on the content-addressed chunk.</strong> Split every file into blocks, name each block by
+          the <strong>hash of its own bytes</strong>, and two problems dissolve at once — the block store keeps each distinct block <strong>once</strong>
+          (deduplication), and a client uploads only the blocks whose hash is <strong>missing</strong> (delta sync), so a one-paragraph edit to a 2&nbsp;GB file moves
+          one chunk, not two gigabytes. Keep the thin <strong>manifest</strong> (the ordered list of chunk hashes, plus versions) in a <strong>metadata
+          service</strong>, keep the heavy chunks in <strong>object storage fronted by a CDN</strong>, and let a <strong>notification service</strong> whisper “go
+          sync” so other devices pull the new manifest and fetch just the chunks they lack. Keep every edition for history, and on a true offline clash fork a
+          <strong>conflicted copy</strong> rather than ever overwrite — a file-sync product that loses your work has failed its one job. Share the recipe; move only
+          the ingredients the other side is missing. Next, <strong>Day 50 — Design a Notification System</strong>: today a quiet bell told your devices to sync; next
+          we build that bell into a product that pushes emails, texts and mobile notifications to millions, reliably.
+        </div>
+      </section>
+
+      <div class="page-nav">
+        <a href="day-48.html">← Day 48: Design a Video Platform</a>
+        <a href="day-50.html" class="coming-soon-link">Day 50: Design a Notification System →</a>
+      </div>
+
+    </main>
+  </div>
+</div>
+
+<footer class="footer">
+  <div class="container footer-inner">
+    <span>System Design Mastery &copy; 2026</span>
+    <span>Day 49 of 90 — Design Dropbox / File Storage</span>
+    <a href="../index.html">← Back to Course</a>
+  </div>
+</footer>
+
+<!-- Roughjs for Excalidraw-style diagrams -->
+<script src="https://unpkg.com/roughjs@4.6.6/bundled/rough.js"></script>
+<script src="../assets/progress.js"></script>
+<script src="../assets/lesson-interactive.js"></script>
+<script>
+(function(){
+  // ══════════════════════════════════════════════════════════════════════
+  //  INTERACTIVE DEMOS — a content-addressed chunk uploader (dedup + delta
+  //  sync) and a fixed-vs-content-defined chunking lab (the insertion
+  //  problem). Both genuinely compute: real chunking, real hashing.
+  // ══════════════════════════════════════════════════════════════════════
+
+  // ── a tiny deterministic 16-bit-ish hash, shown as 4 hex chars ───────
+  function h4(str){
+    var h = 2166136261 >>> 0;
+    for (var i=0;i<str.length;i++){ h ^= str.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+    return ('0000' + (h >>> 0).toString(16)).slice(-4);
+  }
+  function esc(s){
+    return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+            .replace(/ /g,'·').replace(/\n/g,'⏎');
+  }
+  function fixedChunks(s, size){
+    var c = [];
+    for (var i=0;i<s.length;i+=size){ c.push(s.slice(i, i+size)); }
+    if (c.length === 0) c.push('');
+    return c;
+  }
+
+  // ── mode toggle (top-level: which widget) ────────────────────────────
+  Array.prototype.forEach.call(document.querySelectorAll('#mode-toggle button'), function(btn){
+    btn.addEventListener('click', function(){
+      var mode = btn.getAttribute('data-mode');
+      Array.prototype.forEach.call(document.querySelectorAll('#mode-toggle button'), function(b){
+        b.classList.toggle('active', b === btn);
+      });
+      document.getElementById('panel-dedup').classList.toggle('active', mode === 'dedup');
+      document.getElementById('panel-cdc').classList.toggle('active', mode === 'cdc');
+    });
+  });
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  WIDGET 1 — CHUNK & DEDUP
+  //  Fixed 12-char chunks, each named by h4(bytes). A "cloud" is a set of
+  //  hashes. Sync uploads only chunks whose hash isn't already in the set.
+  // ══════════════════════════════════════════════════════════════════════
+  var CHUNK = 12;
+  var cloud = {};          // hash -> true  (block store)
+
+  function dStatus(kind, msg){
+    var el = document.getElementById('d-status');
+    el.className = 'q-status ' + kind; el.innerHTML = msg;
+  }
+  function renderBin(){
+    var bin = document.getElementById('d-bin');
+    var keys = Object.keys(cloud);
+    if (keys.length === 0){ bin.innerHTML = '<span class="bin-empty">empty — nothing synced yet</span>'; }
+    else { bin.innerHTML = keys.map(function(k){ return '<span class="bin-chip">'+k+'</span>'; }).join(''); }
+    document.getElementById('d-blocks').textContent = keys.length;
+  }
+  function renderDedup(){
+    var txt = document.getElementById('d-file').value;
+    var chunks = fixedChunks(txt, CHUNK);
+    var strip = document.getElementById('d-chunks');
+    var uniqueNew = {};
+    strip.innerHTML = chunks.map(function(c){
+      var hash = h4(c);
+      var onServer = !!cloud[hash];
+      if (!onServer) uniqueNew[hash] = true;
+      return '<div class="chunk-box '+(onServer?'dedup':'new')+'">' +
+             '<span class="ch-txt">'+esc(c)+'</span>' +
+             '<span class="ch-hash">'+hash+'</span></div>';
+    }).join('');
+    document.getElementById('d-total').textContent = chunks.length;
+    document.getElementById('d-pending').textContent = Object.keys(uniqueNew).length;
+    renderBin();
+  }
+  function doSync(){
+    var txt = document.getElementById('d-file').value;
+    var chunks = fixedChunks(txt, CHUNK);
+    var uploaded = 0, bytes = 0, seen = {};
+    chunks.forEach(function(c){
+      var hash = h4(c);
+      if (!cloud[hash] && !seen[hash]){ cloud[hash] = true; uploaded++; bytes += c.length; }
+      seen[hash] = true;
+    });
+    document.getElementById('d-saved').textContent = bytes + ' B';
+    renderDedup();
+    if (uploaded === 0){
+      dStatus('ok', '✅ Nothing to upload — every chunk’s hash is already in the cloud. <strong>0 bytes sent</strong> for a file of ' + txt.length + ' B.');
+    } else {
+      var full = txt.length;
+      var pct = full ? Math.round(bytes/full*100) : 0;
+      if (pct >= 100){
+        dStatus('info', 'First upload: all <strong>' + uploaded + ' chunks</strong> are new, so the whole <strong>' + full +
+          ' B</strong> file goes up once. <strong>Now change one line and press Sync again</strong> — watch how little moves.');
+      } else {
+        dStatus('info', 'Uploaded <strong>' + uploaded + ' new chunk' + (uploaded>1?'s':'') + '</strong> (' + bytes + ' B) instead of the whole <strong>' +
+          full + ' B</strong> file — only <strong>' + pct + '%</strong> of the bytes moved. That’s delta sync.');
+      }
+    }
+  }
+  document.getElementById('d-file').addEventListener('input', renderDedup);
+  document.getElementById('d-sync').addEventListener('click', doSync);
+  document.getElementById('d-reset').addEventListener('click', function(){
+    cloud = {};
+    document.getElementById('d-saved').textContent = '0 B';
+    renderDedup();
+    dStatus('info', 'Cloud emptied. Press “Sync to cloud” to upload this file for the first time.');
+  });
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  WIDGET 2 — CHUNKING LAB (fixed vs content-defined)
+  //  "Already synced" = the chunk-hashes of the ORIGINAL file under the
+  //  current strategy. After editing, a chunk is "reused" if its hash is in
+  //  that original set, else it "changed" and must be re-uploaded.
+  // ══════════════════════════════════════════════════════════════════════
+  var BASE = 'the quick brown fox jumps over the lazy dog by the river at dawn.';
+  var curText = BASE;
+  var strat = 'fixed';
+
+  // content-defined chunking: cut on a rolling-hash condition, with
+  // min/max chunk length so boundaries are content-driven but bounded.
+  function cdcChunks(s){
+    var chunks = [], start = 0, MIN = 6, MAX = 16;
+    for (var i=0;i<s.length;i++){
+      var len = i - start + 1;
+      var hh = 0;                                  // rolling hash of the last up-to-4 bytes
+      for (var j=Math.max(start, i-3); j<=i; j++){ hh = (hh*31 + s.charCodeAt(j)) >>> 0; }
+      var cut = (len >= MIN && (hh % 4 === 0)) || len >= MAX;
+      if (cut || i === s.length - 1){ chunks.push(s.slice(start, i+1)); start = i + 1; }
+    }
+    if (chunks.length === 0) chunks.push('');
+    return chunks;
+  }
+  function chunkWith(s){ return strat === 'fixed' ? fixedChunks(s, 10) : cdcChunks(s); }
+
+  function cStatus(kind, msg){
+    var el = document.getElementById('c-status');
+    el.className = 'q-status ' + kind; el.innerHTML = msg;
+  }
+  function renderCDC(){
+    // original-file hashes under the CURRENT strategy = "what the cloud has"
+    var baseChunks = chunkWith(BASE);
+    var have = {};
+    baseChunks.forEach(function(c){ var k = h4(c); have[k] = (have[k]||0) + 1; });
+
+    var curChunks = chunkWith(curText);
+    var avail = {}; for (var k in have) avail[k] = have[k];
+    var reused = 0, changed = 0, changedBytes = 0, totalBytes = 0;
+    var strip = curChunks.map(function(c){
+      var hash = h4(c); totalBytes += c.length;
+      var isReused = avail[hash] > 0;
+      if (isReused){ avail[hash]--; reused++; }
+      else { changed++; changedBytes += c.length; }
+      return '<div class="chunk-box '+(isReused?'dedup':'changed')+'">' +
+             '<span class="ch-txt">'+esc(c)+'</span>' +
+             '<span class="ch-hash">'+hash+'</span></div>';
+    }).join('');
+    document.getElementById('c-chunks').innerHTML = strip;
+    document.getElementById('c-total').textContent = curChunks.length;
+    document.getElementById('c-reused').textContent = reused;
+    document.getElementById('c-changed').textContent = changed;
+    var pct = totalBytes ? Math.round(changedBytes/totalBytes*100) : 0;
+    document.getElementById('c-pct').textContent = pct + '%';
+    return { changed: changed, total: curChunks.length, pct: pct };
+  }
+  function labMessage(){
+    var edited = curText !== BASE;
+    var r = renderCDC();
+    if (!edited){
+      cStatus('ok', '✅ File is fully synced under <strong>' + (strat==='fixed'?'fixed-size':'content-defined') +
+        '</strong> chunking — all ' + r.total + ' chunks already in the cloud. Now insert at the front.');
+      return;
+    }
+    if (strat === 'fixed'){
+      cStatus('bad', '📏 Fixed-size: inserting at the front shifted every boundary → <strong>' + r.changed + ' of ' + r.total +
+        '</strong> chunks changed. You must re-upload <strong>' + r.pct + '%</strong> of the file for a 6-byte edit.');
+    } else {
+      cStatus('ok', '🌊 Content-defined: the boundaries re-aligned to the content → only <strong>' + r.changed + ' of ' + r.total +
+        '</strong> chunk' + (r.changed===1?'':'s') + ' changed. You re-upload just <strong>' + r.pct + '%</strong> of the file. Same edit, far less work.');
+    }
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('#cdc-strategy button'), function(btn){
+    btn.addEventListener('click', function(){
+      strat = btn.getAttribute('data-strat');
+      Array.prototype.forEach.call(document.querySelectorAll('#cdc-strategy button'), function(b){
+        b.classList.toggle('active', b === btn);
+      });
+      labMessage();
+    });
+  });
+  document.getElementById('c-insert').addEventListener('click', function(){
+    curText = 'DRAFT ' + curText;
+    labMessage();
+  });
+  document.getElementById('c-reset').addEventListener('click', function(){
+    curText = BASE; labMessage();
+  });
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  roughjs (Excalidraw-style) diagrams
+  // ══════════════════════════════════════════════════════════════════════
+  var NS = 'http://www.w3.org/2000/svg';
+  function makeTxt(svg, x, y, text, color, size, weight, mono, anchor){
+    var t = document.createElementNS(NS, 'text');
+    t.setAttribute('x', x); t.setAttribute('y', y);
+    t.setAttribute('text-anchor', anchor || 'middle');
+    t.setAttribute('fill', color);
+    t.setAttribute('font-size', size);
+    if (weight) t.setAttribute('font-weight', weight);
+    t.setAttribute('font-family', mono ? "'JetBrains Mono',monospace" : "'Inter',system-ui,sans-serif");
+    t.textContent = text;
+    svg.appendChild(t);
+    return t;
+  }
+  function arrow(svg, rs, x1, y1, x2, y2, col){
+    var ang = Math.atan2(y2 - y1, x2 - x1);
+    svg.appendChild(rs.line(x1, y1, x2, y2, { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+    svg.appendChild(rs.line(x2, y2, x2 - 10*Math.cos(ang - 0.4), y2 - 10*Math.sin(ang - 0.4), { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+    svg.appendChild(rs.line(x2, y2, x2 - 10*Math.cos(ang + 0.4), y2 - 10*Math.sin(ang + 0.4), { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+  }
+
+  // ── DIAGRAM 1: the LEGO brick-bin anchor ─────────────────────────────
+  function drawAnchorDiagram(){
+    var svg = document.getElementById('anchor-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+
+    makeTxt(svg, 440, 26, 'THE SHARED BRICK BIN & THE INSTRUCTION BOOKLET', '#e2e8f0', 15, 800);
+
+    // your file -> chunk into bricks
+    svg.appendChild(rs.circle(72, 110, 48, {stroke:'#22c55e', strokeWidth:1.8, roughness:1, fill:'#22c55e10', fillStyle:'solid'}));
+    makeTxt(svg, 72, 108, '🧱', '#e2e8f0', 20); makeTxt(svg, 72, 150, 'your file', '#86efac', 10, 700); makeTxt(svg, 72, 163, '(a LEGO model)', '#86efac', 9, 600);
+    arrow(svg, rs, 100, 110, 196, 104, '#22c55e');
+    makeTxt(svg, 150, 92, 'chunk it', '#86efac', 9, 700);
+
+    // booklet (manifest)
+    svg.appendChild(rs.rectangle(200, 70, 170, 96, {stroke:'#a78bfa', strokeWidth:1.9, roughness:1, fill:'#a78bfa10', fillStyle:'solid'}));
+    makeTxt(svg, 285, 92, '📓 BOOKLET (manifest)', '#c4b5fd', 11, 800);
+    makeTxt(svg, 285, 110, 'brick A7', '#cbd5e1', 9.5, 700, true);
+    makeTxt(svg, 285, 124, 'brick 3F', '#cbd5e1', 9.5, 700, true);
+    makeTxt(svg, 285, 138, 'brick A7', '#cbd5e1', 9.5, 700, true);
+    makeTxt(svg, 285, 152, 'brick 9C', '#cbd5e1', 9.5, 700, true);
+    makeTxt(svg, 285, 182, 'ordered list of brick-numbers', '#94a3b8', 9, 600);
+
+    // shared brick bin (block store) — note A7 stored ONCE
+    svg.appendChild(rs.rectangle(200, 250, 200, 150, {stroke:'#38bdf8', strokeWidth:1.9, roughness:1, fill:'#38bdf808', fillStyle:'solid'}));
+    makeTxt(svg, 300, 274, '🗃️ SHARED BRICK BIN', '#7dd3fc', 11, 800);
+    makeTxt(svg, 300, 290, '(content-addressed block store)', '#94a3b8', 9, 600);
+    var bricks = ['A7','3F','9C','E1','5D'];
+    for (var i=0;i<bricks.length;i++){
+      var bx = 224 + (i%3)*58, by = 308 + Math.floor(i/3)*42;
+      svg.appendChild(rs.rectangle(bx, by, 48, 30, {stroke:'#38bdf8', strokeWidth:1.4, roughness:1.1, fill:'#38bdf818', fillStyle:'solid'}));
+      makeTxt(svg, bx+24, by+19, bricks[i], '#7dd3fc', 10, 800, true);
+    }
+    makeTxt(svg, 300, 392, 'each distinct brick stored ONCE = dedup', '#7dd3fc', 9, 700);
+    arrow(svg, rs, 285, 168, 290, 248, '#38bdf8');
+    makeTxt(svg, 372, 210, 'new bricks only', '#7dd3fc', 9, 700, false, 'start');
+
+    // friend's device rebuilds
+    svg.appendChild(rs.rectangle(560, 90, 270, 110, {stroke:'#fbbf24', strokeWidth:1.8, roughness:1, fill:'#fbbf2408', fillStyle:'solid'}));
+    makeTxt(svg, 695, 114, '💻 FRIEND’S DEVICE', '#fcd34d', 11, 800);
+    makeTxt(svg, 695, 132, 'reads the booklet…', '#94a3b8', 9.5, 600);
+    makeTxt(svg, 695, 150, 'grabs ONLY bricks it', '#fcd34d', 9.5, 700);
+    makeTxt(svg, 695, 164, 'doesn’t already own', '#fcd34d', 9.5, 700);
+    makeTxt(svg, 695, 184, '= delta download', '#94a3b8', 9, 600);
+    arrow(svg, rs, 372, 110, 558, 120, '#a78bfa');
+    makeTxt(svg, 465, 102, 'send the booklet', '#c4b5fd', 9, 700);
+    arrow(svg, rs, 560, 170, 402, 300, '#38bdf8');
+    makeTxt(svg, 500, 258, 'fetch missing bricks', '#7dd3fc', 9, 700);
+
+    // librarian + bell
+    svg.appendChild(rs.rectangle(560, 250, 270, 150, {stroke:'#8b5cf6', strokeWidth:1.8, roughness:1, fill:'#8b5cf608', fillStyle:'solid'}));
+    makeTxt(svg, 695, 274, '📚 LIBRARIAN (metadata)', '#c4b5fd', 11, 800);
+    makeTxt(svg, 695, 292, 'keeps every edition of', '#94a3b8', 9.5, 600);
+    makeTxt(svg, 695, 306, 'every booklet = versions', '#94a3b8', 9.5, 600);
+    makeTxt(svg, 695, 334, '🔔 rings the BELL when a', '#c4b5fd', 10, 800);
+    makeTxt(svg, 695, 350, 'booklet changes', '#c4b5fd', 10, 800);
+    makeTxt(svg, 695, 370, '= notify → everyone re-reads', '#94a3b8', 9, 600);
+    makeTxt(svg, 695, 384, '& grabs the new bricks', '#94a3b8', 9, 600);
+
+    makeTxt(svg, 440, 432, 'Share the recipe, not the lump. Identical bricks live once; a one-brick edit costs one brick; the bell says “re-read me.”', '#cbd5e1', 10.5, 700);
+    makeTxt(svg, 440, 452, 'Numbered bricks in a shared bin (dedup) · booklet of brick-numbers (manifest) · move only new bricks (delta sync) · librarian + bell (versions + notify).', '#94a3b8', 9.5, 600);
+  }
+
+  // ── DIAGRAM 2: the sync architecture ─────────────────────────────────
+  function drawArchDiagram(){
+    var svg = document.getElementById('arch-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+
+    makeTxt(svg, 440, 24, 'ONE DEVICE SAVES → ANOTHER DEVICE SYNCS', '#e2e8f0', 15, 800);
+    makeTxt(svg, 230, 44, 'WRITE PATH', '#c4b5fd', 11, 800, false, 'middle');
+    makeTxt(svg, 660, 44, 'READ / SYNC PATH', '#fcd34d', 11, 800, false, 'middle');
+
+    // ── device A (writer) ──
+    svg.appendChild(rs.rectangle(40, 70, 190, 150, {stroke:'#a78bfa', strokeWidth:1.9, roughness:1, fill:'#a78bfa08', fillStyle:'solid'}));
+    makeTxt(svg, 135, 92, '💻 DEVICE A (saves)', '#c4b5fd', 11, 800);
+    makeTxt(svg, 135, 112, '1. watch file change', '#cbd5e1', 9.5, 600);
+    makeTxt(svg, 135, 128, '2. split into chunks', '#cbd5e1', 9.5, 600);
+    makeTxt(svg, 135, 144, '3. hash each chunk', '#cbd5e1', 9.5, 600);
+    makeTxt(svg, 135, 160, '   → manifest', '#94a3b8', 9.5, 600);
+    makeTxt(svg, 135, 184, '[A7,3F,A7,9C,E1]', '#c4b5fd', 10, 800, true);
+    makeTxt(svg, 135, 202, 'ask: which hashes new?', '#94a3b8', 9, 600);
+
+    // ── block store (center) ──
+    svg.appendChild(rs.rectangle(330, 150, 220, 120, {stroke:'#38bdf8', strokeWidth:2, roughness:1, fill:'#38bdf808', fillStyle:'solid'}));
+    makeTxt(svg, 440, 174, '🗃️ BLOCK STORE', '#7dd3fc', 12, 800);
+    makeTxt(svg, 440, 192, 'content-addressed chunks', '#94a3b8', 9.5, 600);
+    makeTxt(svg, 440, 208, '(object storage, dedup)', '#94a3b8', 9.5, 600);
+    makeTxt(svg, 440, 232, 'A7 3F 9C E1 5D', '#7dd3fc', 11, 800, true);
+    makeTxt(svg, 440, 252, 'each hash stored ONCE', '#7dd3fc', 9, 700);
+
+    // ── metadata service (top center) ──
+    svg.appendChild(rs.rectangle(330, 70, 220, 60, {stroke:'#22c55e', strokeWidth:2, roughness:1, fill:'#22c55e08', fillStyle:'solid'}));
+    makeTxt(svg, 440, 92, '🗂️ METADATA SERVICE', '#86efac', 11.5, 800);
+    makeTxt(svg, 440, 110, 'manifests · versions · namespaces', '#94a3b8', 9, 600);
+    makeTxt(svg, 440, 124, '(sharded, cached DB)', '#94a3b8', 9, 600);
+
+    // ── notification service ──
+    svg.appendChild(rs.rectangle(330, 300, 220, 56, {stroke:'#8b5cf6', strokeWidth:1.9, roughness:1, fill:'#8b5cf608', fillStyle:'solid'}));
+    makeTxt(svg, 440, 322, '🔔 NOTIFICATION SERVICE', '#c4b5fd', 11, 800);
+    makeTxt(svg, 440, 340, 'long-lived push: “account changed, go sync”', '#94a3b8', 8.5, 600);
+
+    // ── device B (reader) ──
+    svg.appendChild(rs.rectangle(650, 70, 190, 150, {stroke:'#fbbf24', strokeWidth:1.9, roughness:1, fill:'#fbbf2408', fillStyle:'solid'}));
+    makeTxt(svg, 745, 92, '📱 DEVICE B (syncs)', '#fcd34d', 11, 800);
+    makeTxt(svg, 745, 112, '5. get “file changed”', '#cbd5e1', 9.5, 600);
+    makeTxt(svg, 745, 128, '6. pull new manifest', '#cbd5e1', 9.5, 600);
+    makeTxt(svg, 745, 144, '7. diff vs local chunks', '#cbd5e1', 9.5, 600);
+    makeTxt(svg, 745, 160, '8. download MISSING', '#fcd34d', 9.5, 700);
+    makeTxt(svg, 745, 176, '   chunks only', '#fcd34d', 9.5, 700);
+    makeTxt(svg, 745, 198, '9. reassemble file', '#94a3b8', 9.5, 600);
+
+    // write-path arrows
+    arrow(svg, rs, 230, 170, 328, 195, '#a78bfa');   // A -> block store (upload new)
+    makeTxt(svg, 280, 160, 'upload', '#c4b5fd', 9, 700); makeTxt(svg, 280, 172, 'NEW blocks', '#c4b5fd', 9, 700);
+    arrow(svg, rs, 230, 120, 328, 100, '#22c55e');   // A -> metadata (commit)
+    makeTxt(svg, 282, 92, 'commit', '#86efac', 9, 700); makeTxt(svg, 282, 104, 'new version', '#86efac', 9, 700);
+    arrow(svg, rs, 440, 130, 440, 148, '#64748b');   // metadata <-> blocks (references)
+    makeTxt(svg, 520, 142, 'manifest → hashes', '#64748b', 8.5, 600, false, 'start');
+
+    // trigger notify
+    arrow(svg, rs, 440, 130, 440, 298, '#8b5cf6');
+    makeTxt(svg, 352, 290, 'commit triggers notify', '#c4b5fd', 8.5, 700, false, 'start');
+
+    // read-path arrows
+    arrow(svg, rs, 550, 326, 648, 150, '#8b5cf6');   // notify -> B
+    makeTxt(svg, 600, 250, 'push', '#c4b5fd', 9, 700);
+    arrow(svg, rs, 648, 120, 552, 100, '#22c55e');   // B -> metadata (pull manifest)
+    makeTxt(svg, 600, 92, 'pull manifest', '#86efac', 9, 700);
+    arrow(svg, rs, 648, 190, 552, 215, '#fbbf24');   // B <- block store (download missing)
+    makeTxt(svg, 600, 206, 'download', '#fcd34d', 9, 700); makeTxt(svg, 600, 218, 'missing chunks', '#fcd34d', 9, 700);
+
+    // CDN note
+    svg.appendChild(rs.rectangle(330, 384, 220, 44, {stroke:'#64748b', strokeWidth:1.4, roughness:1, fill:'none'}));
+    makeTxt(svg, 440, 402, '🌐 chunks are immutable & cacheable', '#94a3b8', 9.5, 700);
+    makeTxt(svg, 440, 418, '→ a CDN fronts the block store (Day 4)', '#94a3b8', 9, 600);
+    arrow(svg, rs, 440, 356, 440, 382, '#64748b');
+
+    makeTxt(svg, 440, 470, 'Blocks flow through the content-addressed store. Manifests & versions flow through metadata. The notifier just says “go sync.”', '#cbd5e1', 10.5, 700);
+    makeTxt(svg, 440, 492, 'Upload ALL new blocks first, THEN commit the manifest — never point a manifest at bytes that aren’t stored yet.', '#94a3b8', 9.5, 600);
+    makeTxt(svg, 440, 512, 'A one-byte edit to a 2 GB file moves one chunk, not two gigabytes.', '#86efac', 10, 700);
+  }
+
+  // ── DIAGRAM 3: the insertion problem (fixed vs content-defined) ──────
+  function drawCdcDiagram(){
+    var svg = document.getElementById('cdc-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+
+    makeTxt(svg, 440, 24, 'INSERT ONE WORD AT THE FRONT — WHO HAS TO RE-UPLOAD?', '#e2e8f0', 14.5, 800);
+
+    // helper to draw a strip of chunk cells
+    function strip(y, cells, label){
+      var x = 120, cw = 62, gap = 6;
+      makeTxt(svg, 60, y+20, label, '#cbd5e1', 10, 800, false, 'start');
+      for (var i=0;i<cells.length;i++){
+        var c = cells[i];
+        var col = c.changed ? '#fbbf24' : '#22c55e';
+        var fill = c.changed ? '#fbbf2418' : '#22c55e12';
+        svg.appendChild(rs.rectangle(x + i*(cw+gap), y, cw, 34, {stroke:col, strokeWidth:1.7, roughness:1, fill:fill, fillStyle:'solid'}));
+        makeTxt(svg, x + i*(cw+gap) + cw/2, y+16, c.t, (c.changed?'#fcd34d':'#86efac'), 9.5, 800, true);
+        makeTxt(svg, x + i*(cw+gap) + cw/2, y+29, c.h, (c.changed?'#fcd34d':'#86efac'), 8, 700, true);
+      }
+    }
+
+    // FIXED — before
+    makeTxt(svg, 120, 54, 'FIXED-SIZE CHUNKS', '#38bdf8', 11, 800, false, 'start');
+    strip(64, [
+      {t:'ABCDE', h:'·ok·', changed:false},{t:'FGHIJ', h:'·ok·', changed:false},
+      {t:'KLMNO', h:'·ok·', changed:false},{t:'PQRST', h:'·ok·', changed:false},{t:'UVWXY', h:'·ok·', changed:false}
+    ], 'before');
+    strip(112, [
+      {t:'++ABC', h:'NEW', changed:true},{t:'DEFGH', h:'NEW', changed:true},
+      {t:'IJKLM', h:'NEW', changed:true},{t:'NOPQR', h:'NEW', changed:true},{t:'STUVW', h:'NEW', changed:true}
+    ], 'after');
+    makeTxt(svg, 700, 110, 'Insert shifts EVERY boundary →', '#fca5a5', 10, 800);
+    makeTxt(svg, 700, 126, 'every chunk’s bytes change →', '#fca5a5', 10, 700);
+    makeTxt(svg, 700, 142, 're-upload the WHOLE file. 😖', '#fca5a5', 10.5, 800);
+
+    // divider
+    svg.appendChild(rs.line(60, 170, 820, 170, {stroke:'#334155', strokeWidth:1.2, roughness:1}));
+
+    // CONTENT-DEFINED — before
+    makeTxt(svg, 120, 196, 'CONTENT-DEFINED CHUNKS', '#8b5cf6', 11, 800, false, 'start');
+    strip(206, [
+      {t:'ABCDE', h:'·ok·', changed:false},{t:'FGH', h:'·ok·', changed:false},
+      {t:'IJKLMN', h:'·ok·', changed:false},{t:'OPQ', h:'·ok·', changed:false},{t:'RSTUVWXY', h:'·ok·', changed:false}
+    ], 'before');
+    strip(254, [
+      {t:'++ABCDE', h:'NEW', changed:true},{t:'FGH', h:'·ok·', changed:false},
+      {t:'IJKLMN', h:'·ok·', changed:false},{t:'OPQ', h:'·ok·', changed:false},{t:'RSTUVWXY', h:'·ok·', changed:false}
+    ], 'after');
+    makeTxt(svg, 700, 252, 'Boundaries follow the CONTENT →', '#86efac', 10, 800);
+    makeTxt(svg, 700, 268, 'they re-align after the insert →', '#86efac', 10, 700);
+    makeTxt(svg, 700, 284, 'only 1 chunk changes. 😎', '#86efac', 10.5, 800);
+
+    makeTxt(svg, 440, 326, 'Same 6-byte insert. Fixed chunking re-sends everything; content-defined chunking re-sends one chunk.', '#cbd5e1', 10.5, 700);
+    makeTxt(svg, 440, 344, 'Content-defined boundaries are chosen by a rolling hash of local bytes, so they snap back to the same spots after an edit.', '#94a3b8', 9.5, 600);
+  }
+
+  function drawAll(){ drawAnchorDiagram(); drawArchDiagram(); drawCdcDiagram(); }
+  if (document.readyState === 'complete' || document.readyState === 'interactive') {
+    setTimeout(drawAll, 0);
+  } else {
+    document.addEventListener('DOMContentLoaded', drawAll);
+  }
+
+  // initial widget render
+  renderDedup();
+  labMessage();
+})();
+</script>
+
+</body>
+</html>
