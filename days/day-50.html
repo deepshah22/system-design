@@ -1,0 +1,1196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Day 50: Design a Notification System | System Design Mastery</title>
+  <meta name="description" content="Yesterday a quiet bell told your other devices to sync. Today we build that bell into a real product: a notification system that pushes emails, SMS, mobile push and in-app alerts to millions of users — reliably, without spamming them, and without losing messages when a provider has a bad day. 'Design a Notification System' turns on one instinct: never let a sender call a courier directly. Three ideas carry the whole design. First, decouple with a queue: an application that wants to notify someone drops a tiny event onto a queue and moves on — it never talks to the email or SMS provider itself. The queue absorbs traffic spikes, survives provider outages, and makes retries possible. Second, fan out and personalize: the notification service turns one event into many jobs — it resolves the recipients, checks each person's preferences and quiet hours, picks the channels they've opted into, renders a template per channel, and splits the work into per-channel jobs. Third, deliver reliably through channel workers: separate workers for email, SMS, push and in-app each call their external provider (SES, Twilio, APNs/FCM, a WebSocket) with retries, exponential backoff and a dead-letter queue for the ones that keep failing, plus an idempotency key so a retry never double-sends. You'll run two live widgets — a fan-out-and-preferences simulator where you toggle each user's channels and watch how many notifications actually get sent versus suppressed, and a retry-and-idempotency lab where you dial up a provider's failure rate and watch backoff, dead-lettering and idempotent dedup in action — plus three Excalidraw-style diagrams of the mega-post-office anchor, the full producer-to-provider architecture, and the retry-and-idempotency delivery loop." />
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { display:flex; align-items:center; gap:.5rem; font-size:.8rem; color:var(--text-muted); margin-bottom:1.5rem; }
+    .breadcrumb a { color: var(--text-muted); } .breadcrumb a:hover { color: var(--accent-light); }
+    .breadcrumb-sep { opacity: .4; }
+    .day-meta { display:flex; align-items:center; gap:.75rem; margin-bottom:1.25rem; flex-wrap:wrap; }
+    .meta-pill { display:inline-flex; align-items:center; gap:.35rem; font-size:.75rem; font-weight:600; color:var(--text-muted); background:var(--bg-card); border:1px solid var(--border); padding:.25rem .65rem; border-radius:20px; }
+    .day-hero h1 { font-size: clamp(1.7rem, 4vw, 2.8rem); margin-bottom: 1rem; }
+    .day-hero .lead { font-size: 1.1rem; color: var(--text-secondary); max-width: 700px; margin-bottom: 1.75rem; }
+    .day-hero-actions { display:flex; gap:.75rem; flex-wrap:wrap; }
+    .page-layout { display:grid; grid-template-columns: 220px 1fr; gap:3rem; align-items:start; margin-top:2.5rem; }
+    @media (max-width: 900px) { .page-layout { grid-template-columns: 1fr; } .toc-sidebar { display:none; } }
+    .toc-sidebar { position: sticky; top: 80px; }
+    .toc-title { font-size:.7rem; font-weight:700; text-transform:uppercase; letter-spacing:.08em; color:var(--text-muted); margin-bottom:.75rem; }
+    .toc a { display:block; font-size:.8rem; color:var(--text-muted); padding:.3rem 0; border-left:2px solid transparent; padding-left:.75rem; text-decoration:none; transition:all .15s; }
+    .toc a:hover, .toc a.active { color: var(--accent-light); border-left-color: var(--accent); }
+    section { margin-bottom: 2.75rem; }
+    section h2 { font-size: 1.5rem; margin-bottom: 1rem; }
+    section h3 { font-size: 1.1rem; margin: 1.25rem 0 .6rem; }
+    section p, section li { color: var(--text-secondary); line-height: 1.75; }
+    .algo-table { width:100%; border-collapse: collapse; margin: 1rem 0; font-size: .88rem; }
+    .algo-table th, .algo-table td { border:1px solid var(--border); padding:.6rem .8rem; text-align:left; vertical-align:top; }
+    .algo-table th { background: var(--bg-secondary); }
+    .algo-table code { white-space: nowrap; }
+    .page-nav { display:flex; justify-content:space-between; padding-top:2rem; border-top:1px solid var(--border); font-size:.9rem; gap:1rem; }
+    .page-nav a { color: var(--accent); text-decoration:none; font-weight:600; }
+    .coming-soon-link { opacity: .5; pointer-events: none; }
+    .diagram-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; margin: 1rem 0; overflow-x:auto; }
+    .diagram-box svg { display:block; margin: 0 auto; }
+    .flow-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.25rem 1.5rem; margin: 1rem 0; }
+    .flow-step { display:flex; gap:.75rem; align-items:flex-start; padding:.6rem 0; border-bottom:1px dashed var(--border); }
+    .flow-step:last-child { border-bottom:none; }
+    .flow-step strong { color: var(--text-primary); }
+    .flow-step > span.n { font-weight:800; color: var(--accent-light); min-width:1.6rem; font-family:'JetBrains Mono',monospace; }
+    .pillar-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:1rem; margin:1rem 0 1.5rem; }
+    .pillar-card { background: var(--bg-card); border:1px solid var(--border); border-left-width:4px; border-radius: var(--radius); padding:1rem 1.2rem; }
+    .pillar-card.conf { border-left-color:#38bdf8; } .pillar-card.integ { border-left-color:#a78bfa; } .pillar-card.avail { border-left-color:#22c55e; } .pillar-card.amber { border-left-color:#fbbf24; }
+    .pillar-card h4 { margin:0 0 .4rem; font-size:1.02rem; display:flex; align-items:center; gap:.4rem; }
+    .pillar-card.conf h4 { color:#7dd3fc; } .pillar-card.integ h4 { color:#c4b5fd; } .pillar-card.avail h4 { color:#86efac; } .pillar-card.amber h4 { color:#fcd34d; }
+    .pillar-card p { margin:.25rem 0; font-size:.83rem; }
+    .code-label { font-size:.68rem; text-transform:uppercase; letter-spacing:.06em; color:var(--text-muted); margin:1rem 0 .1rem; font-weight:700; }
+    .mode-toggle { display:inline-flex; gap:.4rem; background:var(--bg-secondary); padding:.3rem; border-radius:10px; margin-bottom:1.1rem; border:1px solid var(--border); flex-wrap:wrap; }
+    .mode-toggle button { border:none; background:transparent; color:var(--text-muted); font-weight:700; font-size:.82rem; padding:.45rem .9rem; border-radius:7px; cursor:pointer; transition:all .15s; }
+    .mode-toggle button.active { background: var(--accent); color:#fff; }
+    .sim-panel { display:none; } .sim-panel.active { display:block; }
+    .q-status { text-align:center; font-weight:700; font-size:.88rem; padding:.55rem 1rem; border-radius: var(--radius); margin:.75rem 0 1rem; line-height:1.6; }
+    .q-status.ok { background:#22c55e18; color:#22c55e; border:1px solid #22c55e55; }
+    .q-status.warn { background:#f59e0b18; color:#fbbf24; border:1px solid #f59e0b55; }
+    .q-status.bad { background:#fb718518; color:#fb7185; border:1px solid #fb718555; }
+    .q-status.info { background:#38bdf818; color:#7dd3fc; border:1px solid #38bdf855; }
+    .sim-controls { display:flex; gap:.6rem; flex-wrap:wrap; align-items:center; margin:.5rem 0 1rem; }
+    .stat-row { display:flex; gap:.6rem; flex-wrap:wrap; margin:.9rem 0; }
+    .stat-chip { flex:1; min-width:110px; background:var(--bg-card); border:1px solid var(--border); border-radius:var(--radius); padding:.6rem .8rem; text-align:center; }
+    .stat-chip .sv { font-size:1.2rem; font-weight:800; color:var(--text-primary); font-family:'JetBrains Mono',monospace; }
+    .stat-chip .sv.good { color:#86efac; } .stat-chip .sv.warn { color:#fbbf24; } .stat-chip .sv.blue { color:#7dd3fc; } .stat-chip .sv.bad { color:#fca5a5; } .stat-chip .sv.violet { color:#c4b5fd; }
+    .stat-chip .sl { font-size:.65rem; text-transform:uppercase; letter-spacing:.04em; color:var(--text-muted); margin-top:.2rem; }
+    .rule-box { background:var(--bg-secondary); border:1px solid var(--border); border-radius:var(--radius); padding:.9rem 1.1rem; margin:1rem 0; font-size:.84rem; }
+    .rule-box code { font-family:'JetBrains Mono',monospace; color:#7dd3fc; }
+    .diagram-caption { font-size:.76rem; color:var(--text-muted); text-align:center; margin-top:.3rem; }
+    /* ── notification widgets ──────────────────────────────────── */
+    .event-pick { display:flex; gap:.5rem; flex-wrap:wrap; margin:.4rem 0 1rem; }
+    .event-pill { border:1.5px solid var(--border); background:#0b1120; color:#cbd5e1; border-radius:8px; padding:.5rem .85rem; font-size:.82rem; font-weight:700; cursor:pointer; transition:all .15s; }
+    .event-pill.active[data-kind="tx"] { border-color:#22c55e; background:#22c55e18; color:#86efac; }
+    .event-pill.active[data-kind="mkt"] { border-color:#fbbf24; background:#fbbf2418; color:#fcd34d; }
+    .user-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:.7rem; margin:.6rem 0; }
+    .user-card { background:#0b1120; border:1.5px solid var(--border); border-radius:10px; padding:.7rem .8rem; }
+    .user-card .u-name { font-size:.85rem; font-weight:800; color:#e2e8f0; margin-bottom:.4rem; display:flex; align-items:center; gap:.35rem; }
+    .chan-row { display:flex; flex-wrap:wrap; gap:.35rem; }
+    .chan-chip { font-family:'JetBrains Mono',monospace; font-size:.68rem; font-weight:700; border:1.5px solid var(--border); border-radius:6px; padding:.2rem .45rem; color:#64748b; background:#0b1120; cursor:pointer; user-select:none; transition:all .15s; }
+    .chan-chip.on { color:#7dd3fc; border-color:#38bdf8; background:#38bdf818; }
+    .chan-chip.quiet.on { color:#fcd34d; border-color:#fbbf24; background:#fbbf2418; }
+    .chan-chip.mkt.on { color:#86efac; border-color:#22c55e; background:#22c55e18; }
+    .job-strip { display:flex; flex-wrap:wrap; gap:5px; margin:.6rem 0; }
+    .job-box { font-family:'JetBrains Mono',monospace; border:1.5px solid var(--border); border-radius:6px; padding:.34rem .45rem; min-width:92px; text-align:center; background:#0b1120; transition:all .15s; }
+    .job-box .jb-main { font-size:.68rem; font-weight:800; display:block; }
+    .job-box .jb-sub { font-size:.58rem; margin-top:.15rem; color:#64748b; display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .job-box.sent { border-color:#22c55e; background:#22c55e12; } .job-box.sent .jb-main { color:#86efac; }
+    .job-box.supp { border-color:#475569; background:#0b1120; opacity:.7; } .job-box.supp .jb-main { color:#94a3b8; text-decoration:line-through; }
+    .job-box.dup { border-color:#fb7185; background:#fb718518; } .job-box.dup .jb-main { color:#fca5a5; }
+    .job-box.dead { border-color:#fbbf24; background:#fbbf2418; } .job-box.dead .jb-main { color:#fcd34d; }
+    .job-box.deliv { border-color:#22c55e; background:#22c55e12; } .job-box.deliv .jb-main { color:#86efac; }
+    .attempt-dots { margin-top:.2rem; font-size:.6rem; letter-spacing:1px; }
+    .legend-row { display:flex; gap:1.1rem; flex-wrap:wrap; font-size:.7rem; color:var(--text-muted); margin:.5rem 0 .2rem; }
+    .legend-row span i { display:inline-block; width:11px; height:11px; border-radius:3px; margin-right:.3rem; vertical-align:middle; border:1.5px solid; font-style:normal; }
+    .legend-row i.l-sent { background:#22c55e12; border-color:#22c55e; }
+    .legend-row i.l-supp { background:#0b1120; border-color:#475569; }
+    .legend-row i.l-dup { background:#fb718518; border-color:#fb7185; }
+    .legend-row i.l-dead { background:#fbbf2418; border-color:#fbbf24; }
+    .range-wrap { display:flex; align-items:center; gap:.6rem; font-size:.8rem; color:var(--text-muted); flex-wrap:wrap; }
+    .range-wrap input[type=range] { accent-color:#8b5cf6; }
+    .toggle-pill { display:inline-flex; align-items:center; gap:.4rem; font-size:.8rem; font-weight:700; color:#cbd5e1; cursor:pointer; user-select:none; border:1.5px solid var(--border); background:#0b1120; border-radius:8px; padding:.35rem .65rem; }
+    .toggle-pill.on { border-color:#8b5cf6; background:#8b5cf618; color:#c4b5fd; }
+  </style>
+</head>
+<body>
+
+<nav class="nav">
+  <div class="container nav-inner">
+    <a href="../index.html" class="nav-logo"><span class="nav-logo-icon">⚙</span> System Design Mastery</a>
+    <div class="nav-center">
+      <div class="nav-progress-bar"><div class="nav-progress-fill"></div></div>
+      <span class="nav-progress-label">0/90 days</span>
+    </div>
+    <div class="nav-actions"><a href="../index.html" class="btn btn-ghost btn-sm">← All Days</a></div>
+  </div>
+</nav>
+
+<div class="day-hero">
+  <div class="container">
+    <div class="breadcrumb">
+      <a href="../index.html">Home</a><span class="breadcrumb-sep">/</span>
+      <a href="../index.html#phases">Phase 2: Intermediate Systems</a><span class="breadcrumb-sep">/</span>
+      <span>Day 50</span>
+    </div>
+    <div class="day-meta">
+      <span class="meta-pill">📅 Day 50 of 90</span>
+      <span class="meta-pill">⏱ ~40 min read</span>
+      <span class="meta-pill">📗 Phase 2 — Intermediate Systems</span>
+      <span class="meta-pill">🗂 Week 7 — Classic System Designs</span>
+    </div>
+    <h1>Design a Notification System<br><span style="color:var(--accent)">Never Let a Sender Call a Courier</span></h1>
+    <p class="lead">
+      Yesterday a quiet bell told your other devices to sync. Today we build that bell into a real product: a system that pushes
+      <strong>emails, text messages, mobile push and in-app alerts to millions of people</strong> — fast enough for a one-time passcode, reliable enough that
+      a provider outage doesn't lose a message, and polite enough that nobody gets spammed into unsubscribing. “Design a Notification System” turns on one
+      instinct: <strong>never let a sender call a courier directly</strong>. Three ideas carry the whole design. First, <strong>decouple with a queue</strong> —
+      an app that wants to notify someone drops a tiny <em>event</em> onto a queue and moves on; it never talks to the email or SMS provider itself. The queue
+      soaks up traffic spikes, survives provider outages, and is what makes retries possible at all. Second, <strong>fan out and personalize</strong> — the
+      notification service turns one event into many jobs: it resolves the recipients, checks each person's <em>preferences</em> and quiet hours, picks the
+      channels they've opted into, renders a template per channel, and splits the work into per-channel jobs. Third, <strong>deliver reliably through channel
+      workers</strong> — separate workers for email, SMS, push and in-app each call their external provider with <em>retries, exponential backoff and a
+      dead-letter queue</em> for the stubborn failures, plus an <em>idempotency key</em> so a retry never double-sends. You'll run two live widgets — a
+      fan-out-and-preferences simulator and a retry-and-idempotency lab — and study three Excalidraw-style diagrams.
+    </p>
+    <div class="day-hero-actions">
+      <button id="mark-complete-btn" class="btn btn-primary">Mark as Complete</button>
+      <a href="#practice" class="btn btn-ghost">Practice Questions</a>
+    </div>
+  </div>
+</div>
+
+<div class="container">
+  <div class="page-layout">
+
+    <aside class="toc-sidebar">
+      <nav class="toc">
+        <div class="toc-title">On this page</div>
+        <a href="#anchor">Visual Anchor</a>
+        <a href="#story">The Story</a>
+        <a href="#model">Mental Model</a>
+        <a href="#sim">Try It Yourself</a>
+        <a href="#why">Why This Problem Exists</a>
+        <a href="#design">The Design, Step by Step</a>
+        <a href="#core">The Heart: Decouple &amp; Fan Out</a>
+        <a href="#reliability">Retries, Idempotency &amp; Dedup</a>
+        <a href="#scale">Preferences, Priority &amp; Scaling</a>
+        <a href="#tradeoffs">The Hard Parts</a>
+        <a href="#palace">Memory Palace</a>
+        <a href="#graph">Connections</a>
+        <a href="#mistakes">Common Mistakes</a>
+        <a href="#recall">Active Recall</a>
+        <a href="#realworld">Real-World Engineering</a>
+        <a href="#flashcards">Flashcards</a>
+        <a href="#practice">Memory Test</a>
+        <a href="#takeaway">Takeaway</a>
+      </nav>
+    </aside>
+
+    <main>
+
+      <section id="anchor">
+        <h2>Visual Memory Anchor</h2>
+        <div class="anchor-card">
+          <div class="anchor-emoji">📨 🗂️ 🎚️ 🚚 🔁</div>
+          <div class="anchor-text">
+            <h4>Picture this</h4>
+            <p>Picture an enormous <strong>city post office</strong>. All day, shops and offices across the city send in <em>slips</em> — “tell customer&nbsp;#42
+            their order shipped,” “send Dana her login code,” “remind everyone about the weekend sale.” Here's the rule that keeps the whole place sane:
+            <em>a shop never runs out to find a courier itself</em>. It just drops its slip through the <strong>intake slot</strong> and goes back to work.
+            That slot is a <strong>queue</strong> — it never slams the door, even when a thousand slips arrive at once.</p>
+            <p>Behind the slot sits the <strong>sorting clerk</strong>. For every slip she opens each recipient's <strong>address book</strong>: does this person
+            want letters by <strong>email</strong>? by <strong>text</strong>? as a phone <strong>buzz</strong> (push)? Has she put up a <strong>“do not
+            disturb”</strong> sign for tonight? Has she torn the sale flyer off her door (unsubscribed from marketing)? The clerk makes <em>one copy of the message
+            per channel the person actually wants</em> — and quietly bins the rest. One slip for “order shipped” might become two parcels (an email and a push);
+            the same slip for someone who only wants email becomes one; for someone who's muted everything, zero. That multiplying-and-pruning is
+            <strong>fan-out with preferences</strong>.</p>
+            <p>Now the parcels roll onto <strong>separate conveyor belts</strong> — an email belt, a text belt, a push belt — each ending at its own
+            <strong>courier</strong> (the email provider, the SMS carrier, the phone-push gateway). Keeping the belts separate matters: if the text courier is
+            stuck in traffic, the email belt keeps moving. And every courier sometimes fails — so there's a <strong>return loop</strong>: a parcel that bounces is
+            tried again after a short wait, then a longer wait, and if it <em>still</em> won't go through after a few tries it drops into the <strong>“lost &amp;
+            found” bin</strong> (the dead-letter queue) for a human to look at — it is never silently thrown away. Finally, a <strong>stamping ledger</strong> gives
+            every parcel a unique <strong>tracking number</strong>, so if the same parcel gets retried, the courier sees the stamp and refuses to deliver it twice.
+            Hold the whole picture: <strong>a drop slot that never says no (queue), a clerk who copies per wanted channel (fan-out + preferences), separate belts to
+            separate couriers (channel workers), a return loop into lost-and-found (retry + dead-letter), and a stamp that prevents double-delivery
+            (idempotency).</strong> That post office <em>is</em> a notification system.</p>
+          </div>
+        </div>
+
+        <div class="diagram-box">
+          <svg id="anchor-diagram" width="880" height="470" viewBox="0 0 880 470"></svg>
+          <div class="diagram-caption">The mega post office: shops drop slips into a queue, a clerk fans each slip out per wanted channel, separate belts feed separate couriers, bounced parcels loop back then fall into lost-and-found, and a tracking stamp stops double-delivery.</div>
+        </div>
+      </section>
+
+      <section id="story">
+        <h2>The Story</h2>
+        <div class="story-box">
+          <p>
+            <span class="story-character">Marco</span> was asked to “design a notification system,” and his first version was the obvious one: when an order ships,
+            the <code>OrderService</code> calls the email provider's API directly — <code>sendEmail(user, "Your order shipped")</code> — right there in the request
+            that saved the order. It worked in the demo. Then the interviewer started turning dials.
+          </p>
+          <p>
+            “The email provider is having a slow morning — their API takes eight seconds to respond.” Now every order <em>checkout</em> takes eight seconds, because
+            Marco bolted a flaky third-party call onto the critical path. “Now their API is <em>down</em> for ten minutes.” Now orders <em>fail</em> — a customer
+            can't buy a thing because an unrelated email service is sick. “Now a flash sale fires an event to notify ten million people at 9&nbsp;a.m. sharp.” The
+            email provider rate-limits Marco into oblivion, half the sends error out, and he has no idea which half to retry. “Also, a customer with
+            notifications <em>off</em> just got three texts at 2&nbsp;a.m., and legal is calling.”
+          </p>
+          <p>
+            So Marco rebuilt it around one refusal: <strong>the sender must never call the courier.</strong> The <code>OrderService</code> now just publishes a tiny
+            event — <code>{type: "order.shipped", userId: 42}</code> — onto a <strong>queue</strong> and returns instantly. Checkout is fast again, and a provider
+            outage can no longer break orders; the events simply wait. A <strong>notification service</strong> reads events off the queue and does the thinking:
+            it looks up who to notify, checks each person's <strong>preferences and quiet hours</strong>, picks only the channels they've opted into, renders a
+            <strong>template</strong> per channel, and drops a job onto a <strong>per-channel queue</strong>. Dedicated <strong>channel workers</strong> — one pool
+            for email, one for SMS, one for push — pull those jobs and call the external providers, with <strong>exponential backoff</strong> on failure, a
+            <strong>dead-letter queue</strong> for jobs that keep failing, and an <strong>idempotency key</strong> so a retry after a timeout can't send the same
+            text twice. The flash sale no longer stampedes: the queue meters the sends to what the providers can take. One refusal — <em>never call the courier
+            inline</em> — and every one of those dials stops breaking the system.
+          </p>
+        </div>
+      </section>
+
+      <section id="model">
+        <div class="model-card">
+          <div class="model-label">What should stay in your head</div>
+          <div class="model-statement">A notification system rests on three moves. <strong>(1) Decouple with a queue:</strong> a sender publishes a tiny
+          <em>event</em> and returns immediately — it never calls the email/SMS/push provider on the request path. The queue absorbs spikes, survives provider
+          outages, and is the thing that makes retries possible. <strong>(2) Fan out and personalize:</strong> a notification service turns one event into many
+          jobs — resolve the recipients, check each person's <em>preferences, opt-ins and quiet hours</em>, pick the channels they actually want, render a
+          <em>template</em> per channel, and split into per-channel jobs. <strong>(3) Deliver reliably through channel workers:</strong> separate worker pools for
+          email, SMS, push and in-app each call their provider with <em>retries + exponential backoff + a dead-letter queue</em>, an <em>idempotency key</em> so a
+          retry never double-sends, and <em>rate limits</em> so you don't spam users or get throttled by providers. One-line test: <em>drop a slip in the slot,
+          let a clerk copy it only to the channels each person wants, and let separate couriers deliver it with retries and a tracking stamp — nobody loses a
+          message, nobody gets it twice, and a sick courier can't break the shop.</em></div>
+        </div>
+      </section>
+
+      <section id="sim">
+        <h2>Try It Yourself — Fan Out, Then Deliver Without Losing or Duplicating</h2>
+        <div class="sim-box">
+          <p>Two working demos for the two halves of the system. In <strong>Fan-out &amp; Preferences</strong> you pick an event, toggle each user's channels and
+          quiet hours, and watch one event explode into many jobs — then get <em>pruned</em> by preferences. In <strong>Retry &amp; Idempotency</strong> you dial
+          up a provider's failure rate and watch exponential backoff, dead-lettering after too many tries, and an idempotency key stopping duplicate sends when a
+          delivery succeeds but the acknowledgement is lost.</p>
+
+          <div class="mode-toggle" id="mode-toggle">
+            <button class="active" data-mode="fan">🗂️ Fan-out &amp; Preferences</button>
+            <button data-mode="retry">🔁 Retry &amp; Idempotency</button>
+          </div>
+
+          <!-- ───────────── WIDGET 1: FAN-OUT & PREFERENCES ───────────── -->
+          <div class="sim-panel active" id="panel-fan">
+            <p style="font-size:.82rem;color:var(--text-muted);margin:.2rem 0 .4rem;">Pick the event, then click chips to change each person's wishes. A
+            <strong>transactional</strong> event (order shipped, login code) is allowed to reach people even during quiet hours; a <strong>marketing</strong> event
+            is suppressed for anyone who hasn't opted in <em>and</em> is held back during quiet hours.</p>
+
+            <div class="event-pick" id="event-pick">
+              <button class="event-pill active" data-kind="tx">🚚 "Your order shipped" (transactional)</button>
+              <button class="event-pill" data-kind="mkt">📣 "Weekend sale!" (marketing)</button>
+            </div>
+
+            <div class="code-label">Recipients &amp; their preferences — click a chip to toggle</div>
+            <div class="user-grid" id="user-grid"></div>
+
+            <div class="legend-row">
+              <span><i class="l-sent"></i>delivered</span>
+              <span><i class="l-supp"></i>suppressed (preference / quiet / opt-out)</span>
+            </div>
+            <div class="code-label">One event → fanned out into per-user, per-channel jobs</div>
+            <div class="job-strip" id="fan-jobs"></div>
+
+            <div class="stat-row">
+              <div class="stat-chip"><div class="sv" id="f-recip">0</div><div class="sl">recipients</div></div>
+              <div class="stat-chip"><div class="sv blue" id="f-raw">0</div><div class="sl">raw fan-out jobs</div></div>
+              <div class="stat-chip"><div class="sv warn" id="f-supp">0</div><div class="sl">suppressed</div></div>
+              <div class="stat-chip"><div class="sv good" id="f-sent">0</div><div class="sl">actually sent</div></div>
+            </div>
+            <div class="q-status info" id="f-status">One event became several jobs — then preferences pruned it. Toggle a chip or switch the event to see the count change.</div>
+          </div>
+
+          <!-- ───────────── WIDGET 2: RETRY & IDEMPOTENCY ───────────── -->
+          <div class="sim-panel" id="panel-retry">
+            <p style="font-size:.82rem;color:var(--text-muted);margin:.2rem 0 .4rem;">A batch of <strong>10 jobs</strong> goes to a flaky provider. Each attempt can
+            fail; some "failures" are really <em>lost acknowledgements</em> — the message was delivered but we never heard back. Workers retry with
+            <strong>exponential backoff</strong> (1s, 2s, 4s…), give up into a <strong>dead-letter queue</strong> after 4 attempts, and an
+            <strong>idempotency key</strong> lets the provider refuse a repeat.</p>
+
+            <div class="sim-controls">
+              <div class="range-wrap">
+                <span>Provider failure rate</span>
+                <input type="range" id="r-fail" min="0" max="80" value="45" />
+                <strong id="r-fail-val" style="color:#fca5a5;">45%</strong>
+              </div>
+              <span class="toggle-pill on" id="r-idem" data-on="1">🔑 Idempotency key: ON</span>
+            </div>
+
+            <div class="legend-row">
+              <span><i class="l-sent"></i>delivered once</span>
+              <span><i class="l-dup"></i>duplicate sent</span>
+              <span><i class="l-dead"></i>dead-lettered</span>
+            </div>
+            <div class="code-label">10 jobs — each box shows its attempts (✓ = sent · ✗ = failed · ≈ = delivered but ack lost) and final state</div>
+            <div class="job-strip" id="retry-jobs"></div>
+
+            <div class="stat-row">
+              <div class="stat-chip"><div class="sv good" id="r-deliv">0</div><div class="sl">delivered</div></div>
+              <div class="stat-chip"><div class="sv bad" id="r-dup">0</div><div class="sl">duplicates</div></div>
+              <div class="stat-chip"><div class="sv warn" id="r-dead">0</div><div class="sl">dead-lettered</div></div>
+              <div class="stat-chip"><div class="sv blue" id="r-attempts">0</div><div class="sl">total attempts</div></div>
+            </div>
+
+            <div class="sim-controls">
+              <button class="btn btn-primary btn-sm" id="r-run">▶ Run the batch</button>
+              <button class="btn btn-outline btn-sm" id="r-reset">↺ Reset</button>
+            </div>
+            <div class="q-status info" id="r-status">Press “Run the batch.” Then turn idempotency OFF and run again — watch duplicates appear from the lost-ack retries.</div>
+          </div>
+        </div>
+      </section>
+
+      <section id="why">
+        <h2>Why This Problem Exists</h2>
+        <p>Sending <em>one</em> email from your laptop is trivial. A notification <em>system</em> is hard because it sits at a brutal intersection: it depends on
+        <strong>flaky third parties</strong> you don't control, it must <strong>fan one event out to millions</strong>, it must respect each person's
+        <strong>wishes and the law</strong>, and it must <strong>never lose a message and never double-send one</strong>. The naive “just call the provider inline”
+        design fails all four pressures at once:</p>
+        <div class="pillar-grid">
+          <div class="pillar-card conf"><h4>🔌 Providers are flaky &amp; slow</h4><p>Email/SMS/push all live behind third-party APIs that time out, rate-limit and
+          go down. Call them on the request path and their bad day becomes <em>your</em> bad day — slow checkouts, failed orders. <strong>The fix:</strong>
+          publish an event to a <strong>queue</strong> and return; a worker deals with the provider off the critical path.</p></div>
+          <div class="pillar-card integ"><h4>📣 One event, a million recipients</h4><p>“Breaking news” or a flash sale is <em>one</em> trigger that must become
+          millions of individual sends — a classic <strong>fan-out</strong>, the same shape as a social feed (Days&nbsp;45–46). Done synchronously it falls over.
+          <strong>The fix:</strong> expand the event into per-recipient, per-channel jobs <em>asynchronously</em> through queues.</p></div>
+          <div class="pillar-card avail"><h4>🎚️ People (and the law) have rules</h4><p>Users opt into channels, mute quiet hours, and unsubscribe; marketing has
+          hard legal opt-in/unsubscribe rules. Blast everyone and you get complaints, unsubscribes, and blocked sender reputation. <strong>The fix:</strong> a
+          <strong>preference check</strong> on every send decides channel, timing and whether to send at all.</p></div>
+          <div class="pillar-card amber"><h4>🎯 Lose none, duplicate none</h4><p>A dropped password-reset is a support ticket; a duplicate “you've been charged”
+          text is panic. But networks drop acknowledgements, so retries are unavoidable. <strong>The fix:</strong> <strong>at-least-once</strong> delivery (retry +
+          dead-letter so nothing vanishes) plus an <strong>idempotency key</strong> (so a retry can't double-send) = effectively-once.</p></div>
+        </div>
+        <p>Notice the throughline: <em>decoupling the sender from the courier with a queue</em> is what unlocks the other three. Only because the event sits safely
+        in a queue can you retry a flaky provider, meter a million-recipient fan-out, and take your time checking preferences — none of which is possible if the
+        send is wired into the user's request. The queue isn't a performance tweak; it's the foundation the reliability is built on.</p>
+      </section>
+
+      <section id="design">
+        <h2>The Design, Step by Step</h2>
+        <p>Five pieces, cleanly separated: <strong>producers</strong> (any service that wants to notify), an <strong>ingestion API + queue</strong> (the drop
+        slot), the <strong>notification service</strong> (preferences, templating, fan-out), <strong>per-channel queues + workers</strong> (the belts and
+        couriers), and the <strong>external providers</strong> (email/SMS/push gateways). Here is the full round trip from a trigger to a buzz in someone's
+        pocket.</p>
+
+        <div class="flow-box">
+          <div class="flow-step"><span class="n">1</span><div><strong>A producer publishes an event.</strong> The <code>OrderService</code> (or auth, billing,
+          anything) publishes a tiny message — <code>{type:"order.shipped", userId:42, data:{…}}</code> — to the ingestion API and returns immediately. It does
+          <em>not</em> know or care which channels exist. This is the decoupling.</div></div>
+          <div class="flow-step"><span class="n">2</span><div><strong>The event lands on a queue.</strong> The ingestion API validates it, stamps an
+          <strong>idempotency/event id</strong>, and drops it on a durable queue (Kafka / SQS, Day&nbsp;18–19). Spikes are absorbed here; if everything downstream
+          is down, events wait safely instead of being lost.</div></div>
+          <div class="flow-step"><span class="n">3</span><div><strong>The notification service resolves recipients &amp; preferences.</strong> A worker reads the
+          event, looks up <em>who</em> to notify, and for each person loads their <strong>preferences</strong> (which channels, quiet hours, opt-ins) and their
+          <strong>channel tokens</strong> (email address, phone number, device push tokens). People who've muted this get dropped right here.</div></div>
+          <div class="flow-step"><span class="n">4</span><div><strong>It renders a template &amp; fans out into per-channel jobs.</strong> For each surviving
+          (person × channel), it renders the message from a versioned <strong>template</strong> (“Hi {name}, order {id} shipped”) and enqueues a job onto that
+          <em>channel's own queue</em> — the email queue, the SMS queue, the push queue, the in-app queue.</div></div>
+          <div class="flow-step"><span class="n">5</span><div><strong>Channel workers call the providers.</strong> Each channel has its own worker pool that pulls
+          jobs and calls its external provider — email→SES/SendGrid, SMS→Twilio, push→APNs/FCM, in-app→a WebSocket push (Day&nbsp;20). Separate pools mean a slow
+          SMS provider can't back up email.</div></div>
+          <div class="flow-step"><span class="n">6</span><div><strong>Deliver with retries, backoff &amp; idempotency.</strong> On a provider error the worker
+          retries with <strong>exponential backoff + jitter</strong>; after N attempts the job goes to a <strong>dead-letter queue</strong> for inspection, never
+          silently dropped. The <strong>idempotency key</strong> sent with each call lets the provider ignore a duplicate if a previous attempt actually
+          succeeded.</div></div>
+          <div class="flow-step"><span class="n">7</span><div><strong>Record status &amp; feedback.</strong> Delivery results (sent / bounced / opened / failed)
+          are written to a <strong>tracking store</strong> for analytics and for suppression — a hard-bounced email or an unsubscribe updates preferences so you
+          never send there again.</div></div>
+        </div>
+
+        <div class="rule-box">
+          The shape to remember: <code>producer publishes event</code> → <code>queue</code> → <code>notification service: resolve recipients + preferences</code>
+          → <code>render template + fan out</code> → <code>per-channel queues</code> → <code>channel workers call providers (retry/backoff/idempotency/DLQ)</code>
+          → <code>record status</code>. <strong>Events flow in through one slot; jobs fan out across per-channel belts; couriers deliver with a tracking stamp.</strong>
+        </div>
+
+        <div class="diagram-box">
+          <svg id="arch-diagram" width="880" height="560" viewBox="0 0 880 560"></svg>
+          <div class="diagram-caption">The architecture: producers publish events to a queue, the notification service checks preferences and fans out per channel, dedicated workers call external providers with retries and a dead-letter queue, and delivery status flows back to a tracking store.</div>
+        </div>
+      </section>
+
+      <section id="core">
+        <h2>The Heart: Decouple &amp; Fan Out</h2>
+        <p>Two decisions carry everything above. The first is a <em>refusal</em>: <strong>the sender never calls the provider inline</strong>. The second is a
+        <em>shape</em>: <strong>one event fans out into many per-channel jobs</strong>. Compare the naive and the decoupled design:</p>
+        <table class="algo-table">
+          <tr><th></th><th>Naive: call the provider inline</th><th>Event → queue → fan-out → workers</th></tr>
+          <tr><td><strong>Provider is slow (8s)</strong></td><td>Every user request that triggers a notice takes 8s.</td><td>Publish &amp; return in
+          milliseconds; the worker waits on the provider off the request path.</td></tr>
+          <tr><td><strong>Provider is down</strong></td><td>The user's action (checkout, signup) <em>fails</em>.</td><td>Events pile up <strong>safely</strong> in
+          the queue and drain when the provider recovers.</td></tr>
+          <tr><td><strong>Flash sale: 10M at 9 a.m.</strong></td><td>Thundering herd → provider rate-limits → half error, no retry plan.</td><td>The queue
+          <strong>meters</strong> the sends to what providers can take; workers scale horizontally.</td></tr>
+          <tr><td><strong>A transient failure</strong></td><td>The send is just lost.</td><td>Retried with backoff; after N tries it's
+          <strong>dead-lettered</strong>, never silently dropped.</td></tr>
+          <tr><td><strong>Cost</strong></td><td>Trivial to write.</td><td>More moving parts (queues, workers, a preference store) — the price of reliability at
+          scale.</td></tr>
+        </table>
+        <h3>Why fan out, and where?</h3>
+        <p>“Fan-out” is the same instinct as a social feed (Days&nbsp;45–46): one write (a tweet / an event) must reach many readers. For notifications it fans out
+        <em>twice</em> — once across <strong>recipients</strong> (one “breaking news” event → millions of people) and once across <strong>channels</strong> (one
+        person → email + push + in-app). You do that expansion <em>asynchronously</em>, behind the queue, so a huge fan-out never blocks the producer. And you give
+        each channel its <strong>own</strong> queue and worker pool so the channels are <strong>isolated</strong>: email is high-volume and tolerant of a few
+        seconds' delay; SMS is low-volume, pricey and often urgent; push has strict provider limits. One shared pipe would let the slowest, flakiest channel
+        starve the others.</p>
+        <div class="rule-box">
+          A notification is <code>(recipient × channel)</code> rendered from a template. Fan out <strong>across recipients</strong> (one event → many people) and
+          <strong>across channels</strong> (one person → many channels), <em>asynchronously</em>, and give each channel its <strong>own queue + workers</strong> so
+          one slow courier can't block the rest.
+        </div>
+      </section>
+
+      <section id="reliability">
+        <h2>Retries, Idempotency &amp; Dedup</h2>
+        <p>External providers fail — that's not an edge case, it's the normal weather. The question is never “how do I avoid failures?” but “when a send fails (or
+        <em>looks</em> like it failed), what happens?” Two guarantees, pulling in opposite directions, have to hold at once.</p>
+        <h3>Never lose one → at-least-once + retries</h3>
+        <p>When a provider call errors or times out, the worker <strong>retries</strong> — but not instantly and not forever. It waits with
+        <strong>exponential backoff + jitter</strong> (1s, 2s, 4s, 8s… with a little randomness so a million retries don't all fire in lockstep and re-stampede the
+        provider — the thundering-herd lesson from Day&nbsp;42). After a bounded number of attempts, the job moves to a <strong>dead-letter queue</strong>: it is
+        parked for inspection and alerting, <em>never</em> silently discarded. This gives <strong>at-least-once</strong> delivery — a message might be <em>tried</em>
+        several times, but it won't vanish.</p>
+        <h3>Never duplicate one → idempotency keys</h3>
+        <p>At-least-once has a dark side: the network can drop the provider's <em>acknowledgement</em> after the message was actually delivered. The worker thinks
+        it failed and retries — and now the user gets the text <strong>twice</strong>. The fix is an <strong>idempotency key</strong>: every send carries a unique
+        id (derived from the event + recipient + channel). The provider (or a dedup layer you keep) records which keys it has already delivered and
+        <em>ignores a repeat</em>. Retries become safe: at-least-once <em>attempts</em> collapse into <strong>exactly-once effect</strong> — the holy grail people
+        wrongly call “exactly-once delivery.”</p>
+        <div class="rule-box">
+          You cannot get exactly-once <em>delivery</em> over an unreliable network. You get <strong>at-least-once delivery</strong> (retry + backoff + dead-letter,
+          so nothing is lost) <strong>plus idempotent dedup</strong> (an idempotency key, so a retry has no extra effect) = <strong>effectively-once</strong>.
+          Try the Retry lab above with idempotency off to watch the duplicates appear.
+        </div>
+
+        <div class="diagram-box">
+          <svg id="retry-diagram" width="880" height="360" viewBox="0 0 880 360"></svg>
+          <div class="diagram-caption">The delivery loop: a worker calls the provider, retries transient failures with growing backoff, dead-letters after the attempt budget runs out, and carries an idempotency key so a redelivered message is accepted only once.</div>
+        </div>
+      </section>
+
+      <section id="scale">
+        <h2>Preferences, Priority &amp; Scaling</h2>
+        <p>Always <strong>estimate first</strong> (Day&nbsp;30). Say 100&nbsp;million users averaging a handful of notifications a day — that's
+        <em>billions</em> of sends daily, a few tens of thousands per second on average, with brutal peaks (a breaking-news push to 50&nbsp;million devices, or a
+        9&nbsp;a.m. flash sale). The steady state is “just” a lot of queue throughput and worker pods. The peaks are what shape the design.</p>
+        <h3>Priority lanes</h3>
+        <p>Not all notifications are equal. A <strong>one-time passcode</strong> must arrive in seconds or the user can't log in; a <strong>marketing blast</strong>
+        can be delayed an hour, batched, or dropped entirely. So you run <strong>separate priority queues</strong>: a fast lane for transactional/critical, a slow
+        lane for bulk/marketing. When the system is overloaded, the slow lane waits so the OTP still flies. Never let a marketing stampede delay a login code.</p>
+        <h3>The preference store</h3>
+        <p>Preferences are read on <em>every single send</em> — which channels, quiet hours, per-category opt-ins, suppression lists (hard bounces, unsubscribes).
+        That's an enormous, hot, read-heavy lookup, so it's a <strong>cached</strong> (Day&nbsp;6), well-indexed store keyed by user. Getting it wrong isn't a
+        performance bug — sending to someone who opted out is a compliance incident.</p>
+        <h3>Batching, digests &amp; throttling</h3>
+        <p>Flooding a user with 50 separate “someone liked your photo” pushes is as bad as sending none. Mature systems <strong>coalesce</strong>: collect low-value
+        events over a window and send one <strong>digest</strong> (“12 people liked your photo”), and <strong>rate-limit per user</strong> (Day&nbsp;24) so no one
+        can be notified more than, say, a few times an hour. This is as much a product decision as an engineering one.</p>
+        <div class="rule-box">
+          Scaling split: <strong>queues + stateless workers</strong> scale horizontally for raw throughput; <strong>priority lanes</strong> keep OTPs ahead of
+          marketing under load; a <strong>cached preference store</strong> gates every send for channel/timing/compliance; and <strong>digests + per-user
+          rate-limits</strong> protect the human from the firehose.
+        </div>
+      </section>
+
+      <section id="tradeoffs">
+        <h2>The Hard Parts</h2>
+        <div class="pillar-grid">
+          <div class="pillar-card amber"><h4>🎯 At-least-once vs duplicates</h4><p>Retries guarantee you don't <em>lose</em> a message, but risk sending it
+          <em>twice</em> when an ack is lost. You can't have exactly-once delivery — only at-least-once + an <strong>idempotency key</strong> for dedup. Choosing the
+          key well (stable across retries, unique per logical send) is the whole game.</p></div>
+          <div class="pillar-card conf"><h4>⏱️ Latency vs batching</h4><p>Transactional notices want <em>immediacy</em> (an OTP in seconds). Marketing and
+          low-value events want <em>batching</em> (digests, off-peak) to protect users and providers. One pipeline can't optimize both — hence
+          <strong>priority lanes</strong> and separate SLAs per class.</p></div>
+          <div class="pillar-card integ"><h4>🔀 Ordering isn't free</h4><p>Queues and parallel workers can deliver out of order — a “shipped” push arriving before
+          “order confirmed” confuses users. Strict global ordering kills throughput. The usual answer: order only <em>per user</em> (partition by userId,
+          Day&nbsp;19) where it matters, and accept best-effort elsewhere.</p></div>
+          <div class="pillar-card avail"><h4>📵 Provider limits &amp; reputation</h4><p>Providers throttle you, and blasting email tanks your
+          <strong>sender reputation</strong> so legitimate mail lands in spam. You must respect per-provider rate limits, warm up volume, honor bounces and
+          unsubscribes instantly, and often spread load across multiple providers with failover (Day&nbsp;23 circuit breakers).</p></div>
+        </div>
+        <p>There's also the <strong>fan-out explosion</strong> to respect: a single “celebrity posted” or “global outage” event can expand into tens of millions of
+        jobs in a burst. If you materialize all of them at once you can melt the queue and the providers. The mature move mirrors the feed problem (Days&nbsp;45–46):
+        expand the fan-out <em>incrementally</em> and <em>metered</em> — stream recipients in batches, honor priority lanes, and let the slow couriers set the pace —
+        rather than exploding the whole audience into the pipe in one shot.</p>
+      </section>
+
+      <section id="palace">
+        <h2>Memory Palace</h2>
+        <p>Leave Day&nbsp;49's <strong>LEGO town</strong> — where a bell quietly told friends to re-read a booklet — and walk into the <strong>mega post
+        office</strong> that bell grew up to become. Every shop in the city drops its slips through the <strong>intake slot</strong> and walks away (publish to a
+        queue; never chase a courier yourself). The <strong>sorting clerk</strong> opens each person's address book and makes one copy per channel they actually
+        want, binning the rest (fan-out + preferences + quiet hours). Parcels ride <strong>separate belts</strong> to <strong>separate couriers</strong> so a stuck
+        text-courier can't freeze the email belt (per-channel queues + workers). A bounced parcel takes the <strong>return loop</strong> — tried again after 1s, 2s,
+        4s — and if it still won't go, it drops into <strong>lost-and-found</strong> for a human, never the bin (backoff + dead-letter). And every parcel wears a
+        <strong>tracking stamp</strong> so a retried parcel is delivered once, not twice (idempotency). There's even an <strong>express lane</strong> for urgent
+        slips like login codes, so the sale flyers never delay them (priority queues).</p>
+        <p>Signpost ahead — <strong>Day&nbsp;51: Design an E-commerce Platform</strong>: we've now built the cart's quiet helpers — storage (Day&nbsp;49) and the
+        notifications that say “your order shipped” (today). Next we put the whole store together: catalog, cart, checkout, inventory, payments and order
+        orchestration — and this notification system becomes one of its load-bearing pillars.</p>
+      </section>
+
+      <section id="graph">
+        <h2>Connection Graph</h2>
+        <div class="graph-row">
+          <span class="graph-node dim">Design: Dropbox / File Storage (Day 49)</span><span class="graph-arrow">→</span>
+          <span class="graph-node">Design: Notification System (today)</span><span class="graph-arrow">→</span>
+          <span class="graph-node dim">Design: E-commerce Platform (Day 51)</span>
+        </div>
+        <div class="graph-row" style="margin-top:.5rem;">
+          <span class="graph-node">Today builds on…</span><span class="graph-arrow">→</span>
+          <span class="graph-node dim">Caching (Day 6)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Message Queues / Pub-Sub (Day 18)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Kafka (Day 19)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">WebSockets / SSE (Day 20)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Circuit Breaker (Day 23)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Rate Limiting (Day 24)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Estimation (Day 30)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Feed Fan-out (Days 45–46)</span>
+        </div>
+        <p>Today is the sixth <strong>Classic System Design</strong> of Week&nbsp;7, and it's where a week of primitives finally compose. The whole thing stands on
+        <strong>queues and pub/sub (Days&nbsp;18–19)</strong> — the decoupling that lets a sender publish and walk away. Its <strong>fan-out</strong> is the exact
+        shape of a social feed's (<strong>Days&nbsp;45–46</strong>): one event, many recipients, expanded asynchronously. The in-app channel is a
+        <strong>long-lived WebSocket push (Day&nbsp;20)</strong> — literally Day&nbsp;49's sync bell made into a product. Reliability borrows
+        <strong>rate limiting (Day&nbsp;24)</strong> to stay under provider limits and protect users, <strong>circuit breakers (Day&nbsp;23)</strong> to fail over
+        between providers, and the <strong>thundering-herd + backoff</strong> instinct from <strong>Day&nbsp;42</strong>. The hot preference lookup is
+        <strong>caching (Day&nbsp;6)</strong>, and sizing it all is <strong>estimation (Day&nbsp;30)</strong>. Next, the notification system becomes a pillar of
+        <strong>Day&nbsp;51's E-commerce Platform</strong>.</p>
+      </section>
+
+      <section id="mistakes">
+        <h2>Common Mistakes &amp; Misconceptions</h2>
+        <table class="algo-table">
+          <tr><th>The misconception</th><th>The reality</th></tr>
+          <tr><td>"Just call the email/SMS provider from the service that triggers it."</td><td>That couples a flaky third party to your critical path — a provider
+          outage breaks checkout. <strong>Publish an event to a queue</strong> and let a worker deal with the provider off the request path.</td></tr>
+          <tr><td>"We need exactly-once delivery."</td><td>Impossible over an unreliable network. Aim for <strong>at-least-once</strong> (retry + dead-letter, so
+          nothing is lost) <strong>plus idempotency</strong> (so a retry has no extra effect) = effectively-once.</td></tr>
+          <tr><td>"One queue and one worker pool for all channels."</td><td>A slow SMS provider then backs up email and push. Give each channel its
+          <strong>own queue + workers</strong> so channels are isolated.</td></tr>
+          <tr><td>"Send to everyone the moment the event fires."</td><td>That ignores opt-outs, quiet hours and per-user limits — spam, unsubscribes, legal risk.
+          A <strong>preference check</strong> gates every send for channel, timing and consent.</td></tr>
+          <tr><td>"Retry immediately, and keep retrying."</td><td>You hammer a struggling provider and create a thundering herd. Use <strong>exponential backoff +
+          jitter</strong> and a bounded attempt budget, then <strong>dead-letter</strong>.</td></tr>
+          <tr><td>"Transactional and marketing can share one pipeline."</td><td>An OTP can't wait behind a marketing blast. Use <strong>priority lanes</strong> with
+          separate SLAs; the slow lane yields under load.</td></tr>
+          <tr><td>"A failed send should just be dropped."</td><td>A lost password-reset is a support ticket. Failures go to a <strong>dead-letter queue</strong> for
+          inspection and alerting — never silently discarded.</td></tr>
+        </table>
+      </section>
+
+      <section id="recall">
+        <h2>Active Recall</h2>
+        <div class="recall-box">
+          <div class="recall-q recall-toggle">❓ You're designing a notification system. (1) Your v1 calls the email provider inline from the order service — name
+          the failures that exposes and the one move that fixes them. (2) An "order shipped" event fires for a user who wants email + push but has quiet hours on —
+          walk it from event to delivery. (3) The SMS provider's ack gets lost after it actually sent — what prevents a duplicate, and what guarantee are you
+          actually providing? (click to reveal)</div>
+          <div class="recall-answer"><strong>(1) Inline failures.</strong> A slow provider makes checkout slow; a down provider makes checkout <em>fail</em>; a
+          flash sale rate-limits you with no retry plan; and you have no place to respect preferences. The single move is <strong>decouple with a queue</strong>:
+          the order service publishes a tiny event and returns; a notification worker handles the provider off the critical path, with buffering and retries.
+          <br><br><strong>(2) Event → delivery.</strong> The event lands on the queue; the notification service resolves the recipient, loads their preferences
+          (email ✔, push ✔, quiet hours on), and because "order shipped" is <strong>transactional</strong> it's allowed through quiet hours. It renders the email
+          and push templates and drops one job on the <strong>email queue</strong> and one on the <strong>push queue</strong>. The email worker calls SES, the push
+          worker calls APNs/FCM — each with backoff and an idempotency key. (If this had been <em>marketing</em>, quiet hours would hold it and an opt-out would
+          drop it entirely.)
+          <br><br><strong>(3) No duplicate.</strong> Each send carries an <strong>idempotency key</strong>; the provider/dedup layer has already recorded that key
+          as delivered, so the retry is ignored. You're providing <strong>at-least-once delivery</strong> (retries + dead-letter so nothing is lost)
+          <strong>plus idempotent dedup</strong> (so a retry has no extra effect) = <strong>effectively-once</strong>. True exactly-once delivery is impossible over
+          an unreliable network.</div>
+        </div>
+      </section>
+
+      <section id="realworld">
+        <h2>Real-World Engineering</h2>
+        <div class="realworld-grid">
+          <div class="realworld-card"><div class="rw-company">🚗 Uber / DoorDash</div><p>Ride and order status — "driver arriving," "order picked up" — is a live
+          stream of transactional notifications across push, SMS and in-app, fanned out from order-state events. They run strict <strong>priority</strong> (an OTP
+          or a "driver is here" push beats a promo) and lean heavily on push + SMS with per-user throttling so riders aren't buried.</p></div>
+          <div class="realworld-card"><div class="rw-company">📬 Amazon SNS / SES &amp; Twilio</div><p>These <em>are</em> the couriers and belts as a service.
+          <strong>SNS</strong> is managed pub/sub fan-out; <strong>SES</strong> sends email at scale with bounce/complaint feedback; <strong>Twilio</strong> is the
+          SMS/voice provider. Most companies build their notification service <em>on top of</em> these rather than talking to carriers directly.</p></div>
+          <div class="realworld-card"><div class="rw-company">👍 Facebook / Instagram</div><p>The canonical <strong>digest + coalescing</strong> problem: "12 people
+          liked your photo" instead of 12 pushes. They batch low-value social events over a window, rank what's worth interrupting you for, and rate-limit per user
+          — a notification system that's as much ML/product as plumbing.</p></div>
+          <div class="realworld-card"><div class="rw-company">🔔 Courier / Knock / Novu</div><p>A whole product category now exists just to be "notification
+          infrastructure": one API over all channels, a preference center, template management, retries and analytics. Their existence is proof that the
+          event→preferences→fan-out→channel-workers pattern you just learned is <em>the</em> canonical design.</p></div>
+        </div>
+      </section>
+
+      <section id="flashcards">
+        <h2>Flashcards (Spaced Repetition)</h2>
+        <div class="flashcard">
+          <div class="fc-q">Q: In one sentence, what are the three core moves of a notification system?</div>
+          <div class="fc-a">A: <strong>Decouple with a queue</strong> (a sender publishes an event and returns, never calling a provider inline),
+          <strong>fan out and personalize</strong> (turn one event into per-user, per-channel jobs after checking preferences and rendering templates), and
+          <strong>deliver reliably through channel workers</strong> (per-channel worker pools call providers with retries, backoff, a dead-letter queue, and
+          idempotency keys).</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: Why must the sender never call the email/SMS provider inline?</div>
+          <div class="fc-a">A: It couples a flaky, rate-limited third party to your critical path. A slow provider slows the user's request; a down provider makes
+          the user's action fail; a spike rate-limits you with no retry plan. Publishing to a <strong>queue</strong> moves the provider off the request path and is
+          what makes buffering, metering and retries possible.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: You can't get exactly-once delivery. What do you build instead?</div>
+          <div class="fc-a">A: <strong>At-least-once delivery</strong> (retry with exponential backoff + a dead-letter queue, so nothing is ever lost) combined with
+          an <strong>idempotency key</strong> (so the provider/dedup layer ignores a repeat after a lost ack). Together they give an <strong>effectively-once</strong>
+          effect — tried maybe several times, delivered once.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: Why give each channel its own queue and worker pool?</div>
+          <div class="fc-a">A: <strong>Isolation.</strong> Channels have wildly different volume, cost, latency and provider limits (email is bulk and tolerant;
+          SMS is pricey and urgent; push has strict gateway limits). One shared pipe lets the slowest, flakiest channel back up and starve the others; separate
+          queues let each scale and fail independently.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: Why do OTPs and marketing blasts need separate priority lanes?</div>
+          <div class="fc-a">A: A one-time passcode is useless if it's late; a marketing blast can be delayed, batched, or dropped. Separate <strong>priority
+          queues</strong> let the fast (transactional) lane jump ahead and the slow (bulk) lane yield under load — so a marketing stampede never delays a login
+          code.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+      </section>
+
+      <section id="practice">
+        <h2>Memory Test — Answer Without Looking Up</h2>
+        <ul class="memtest-list">
+          <li>Why is "call the provider inline" the original sin, and which single move fixes it? Name the failures it prevents.</li>
+          <li>Walk one event from a producer all the way to a buzz in someone's pocket. Where does fan-out happen, and where do preferences get checked?</li>
+          <li>Explain "fan out across recipients" and "fan out across channels" — why is each done asynchronously?</li>
+          <li>You can't have exactly-once delivery. What two mechanisms do you combine, and what effect do they give together?</li>
+          <li>Why one queue + worker pool <em>per channel</em> instead of one shared pipeline?</li>
+          <li>How do priority lanes keep a login code ahead of a marketing blast under load?</li>
+          <li>Name two hard parts (duplicates vs loss / ordering / provider reputation / fan-out explosion) and how each is handled.</li>
+        </ul>
+      </section>
+
+      <section id="takeaway">
+        <div class="takeaway-box">
+          If you only remember one thing: <strong>a notification system is built on one refusal — the sender never calls the courier.</strong> A service that wants
+          to notify someone <strong>publishes a tiny event to a queue</strong> and returns; that one move takes a flaky, rate-limited third party off your critical
+          path and is what makes buffering, metering and retries possible at all. A <strong>notification service</strong> then turns that one event into many jobs:
+          it <strong>fans out</strong> across recipients and across channels, checks each person's <strong>preferences, opt-ins and quiet hours</strong>, and renders
+          a <strong>template</strong> per channel. <strong>Per-channel workers</strong> deliver through external providers with <strong>exponential backoff, a
+          dead-letter queue</strong> (so nothing is ever lost) and an <strong>idempotency key</strong> (so nothing is ever sent twice) — at-least-once plus dedup =
+          effectively-once. Keep <strong>transactional and marketing in separate priority lanes</strong>, gate every send through a cached preference store, and
+          protect humans with <strong>digests and per-user rate limits</strong>. Drop the slip, let the clerk copy it only where it's wanted, let separate couriers
+          deliver it with a tracking stamp. Next, <strong>Day 51 — Design an E-commerce Platform</strong>: we assemble catalog, cart, checkout, inventory and
+          payments into one store, with today's notification system as a load-bearing pillar.
+        </div>
+      </section>
+
+      <div class="page-nav">
+        <a href="day-49.html">← Day 49: Design Dropbox / File Storage</a>
+        <a href="day-51.html" class="coming-soon-link">Day 51: Design an E-commerce Platform →</a>
+      </div>
+
+    </main>
+  </div>
+</div>
+
+<footer class="footer">
+  <div class="container footer-inner">
+    <span>System Design Mastery &copy; 2026</span>
+    <span>Day 50 of 90 — Design a Notification System</span>
+    <a href="../index.html">← Back to Course</a>
+  </div>
+</footer>
+
+<!-- Roughjs for Excalidraw-style diagrams -->
+<script src="https://unpkg.com/roughjs@4.6.6/bundled/rough.js"></script>
+<script src="../assets/progress.js"></script>
+<script src="../assets/lesson-interactive.js"></script>
+<script>
+(function(){
+  // ══════════════════════════════════════════════════════════════════════
+  //  INTERACTIVE DEMOS — a fan-out + preferences simulator, and a
+  //  retry/backoff/idempotency lab. Both genuinely compute.
+  // ══════════════════════════════════════════════════════════════════════
+
+  // ── mode toggle (top-level: which widget) ────────────────────────────
+  Array.prototype.forEach.call(document.querySelectorAll('#mode-toggle button'), function(btn){
+    btn.addEventListener('click', function(){
+      var mode = btn.getAttribute('data-mode');
+      Array.prototype.forEach.call(document.querySelectorAll('#mode-toggle button'), function(b){
+        b.classList.toggle('active', b === btn);
+      });
+      document.getElementById('panel-fan').classList.toggle('active', mode === 'fan');
+      document.getElementById('panel-retry').classList.toggle('active', mode === 'retry');
+    });
+  });
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  WIDGET 1 — FAN-OUT & PREFERENCES
+  //  One event fans out to (user × channel); preferences prune it.
+  //  Rules: a channel sends only if the user has it ON. Marketing also
+  //  requires marketing opt-in, and is held during quiet hours.
+  //  Transactional is allowed through quiet hours.
+  // ══════════════════════════════════════════════════════════════════════
+  var CHANNELS = [
+    {key:'email', label:'📧 email'},
+    {key:'sms',   label:'📱 sms'},
+    {key:'push',  label:'🔔 push'},
+    {key:'inapp', label:'💬 in-app'}
+  ];
+  var users = [
+    {name:'Ava',   email:true,  sms:true,  push:true,  inapp:true,  quiet:false, mkt:true },
+    {name:'Ben',   email:true,  sms:false, push:true,  inapp:true,  quiet:true,  mkt:false},
+    {name:'Chen',  email:false, sms:false, push:true,  inapp:true,  quiet:false, mkt:true },
+    {name:'Dana',  email:true,  sms:true,  push:false, inapp:false, quiet:true,  mkt:true }
+  ];
+  var eventKind = 'tx'; // 'tx' | 'mkt'
+
+  function renderUsers(){
+    var grid = document.getElementById('user-grid');
+    grid.innerHTML = users.map(function(u, ui){
+      var chans = CHANNELS.map(function(c){
+        return '<span class="chan-chip '+(u[c.key]?'on':'')+'" data-u="'+ui+'" data-c="'+c.key+'">'+c.label+'</span>';
+      }).join('');
+      var quiet = '<span class="chan-chip quiet '+(u.quiet?'on':'')+'" data-u="'+ui+'" data-c="quiet">🌙 quiet hrs</span>';
+      var mkt   = '<span class="chan-chip mkt '+(u.mkt?'on':'')+'" data-u="'+ui+'" data-c="mkt">✅ mkt opt-in</span>';
+      return '<div class="user-card"><div class="u-name">👤 '+u.name+'</div>' +
+             '<div class="chan-row">'+chans+'</div>' +
+             '<div class="chan-row" style="margin-top:.35rem;">'+quiet+mkt+'</div></div>';
+    }).join('');
+    Array.prototype.forEach.call(grid.querySelectorAll('.chan-chip'), function(chip){
+      chip.addEventListener('click', function(){
+        var u = +chip.getAttribute('data-u'), c = chip.getAttribute('data-c');
+        users[u][c] = !users[u][c];
+        renderUsers(); renderFan();
+      });
+    });
+  }
+
+  function renderFan(){
+    var raw = 0, supp = 0, sent = 0;
+    var boxes = [];
+    users.forEach(function(u){
+      CHANNELS.forEach(function(c){
+        if (!u[c.key]) return;          // channel not enabled → not even a raw job
+        raw++;
+        var ok = true, reason = '';
+        if (eventKind === 'mkt' && !u.mkt){ ok = false; reason = 'no mkt opt-in'; }
+        else if (eventKind === 'mkt' && u.quiet){ ok = false; reason = 'quiet hours'; }
+        // transactional always passes if the channel is on
+        if (ok){ sent++; boxes.push({cls:'sent', main:u.name+' · '+c.key, sub:'✓ delivered'}); }
+        else   { supp++; boxes.push({cls:'supp', main:u.name+' · '+c.key, sub:'✗ '+reason}); }
+      });
+    });
+    var strip = document.getElementById('fan-jobs');
+    if (boxes.length === 0){ strip.innerHTML = '<span class="bin-empty" style="font-size:.75rem;color:#64748b;font-style:italic;">no channels enabled — no jobs</span>'; }
+    else strip.innerHTML = boxes.map(function(b){
+      return '<div class="job-box '+b.cls+'"><span class="jb-main">'+b.main+'</span><span class="jb-sub">'+b.sub+'</span></div>';
+    }).join('');
+
+    document.getElementById('f-recip').textContent = users.length;
+    document.getElementById('f-raw').textContent = raw;
+    document.getElementById('f-supp').textContent = supp;
+    document.getElementById('f-sent').textContent = sent;
+
+    var el = document.getElementById('f-status');
+    if (eventKind === 'tx'){
+      el.className = 'q-status ok';
+      el.innerHTML = '🚚 <strong>Transactional:</strong> one event fanned out to <strong>'+raw+'</strong> enabled channel'+(raw===1?'':'s')+
+        ' and <strong>'+sent+'</strong> were delivered — quiet hours don’t block it, but a channel that’s off never gets a job.';
+    } else {
+      el.className = sent > 0 ? 'q-status warn' : 'q-status bad';
+      el.innerHTML = '📣 <strong>Marketing:</strong> of <strong>'+raw+'</strong> enabled-channel jobs, <strong>'+supp+'</strong> were suppressed '+
+        '(no opt-in or quiet hours) and only <strong>'+sent+'</strong> sent. Consent and timing prune marketing hard.';
+    }
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('#event-pick .event-pill'), function(btn){
+    btn.addEventListener('click', function(){
+      eventKind = btn.getAttribute('data-kind');
+      Array.prototype.forEach.call(document.querySelectorAll('#event-pick .event-pill'), function(b){
+        b.classList.toggle('active', b === btn);
+      });
+      renderFan();
+    });
+  });
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  WIDGET 2 — RETRY / BACKOFF / IDEMPOTENCY
+  //  10 jobs → flaky provider. Each attempt: success, hard-fail, or
+  //  "lost-ack" (delivered but we think it failed → triggers a retry).
+  //  Idempotency ON → provider dedups the retry (no duplicate).
+  //  Idempotency OFF → a lost-ack retry re-delivers → a duplicate.
+  // ══════════════════════════════════════════════════════════════════════
+  var MAX_ATTEMPTS = 4;
+  var BACKOFF = ['', '1s', '2s', '4s'];  // wait BEFORE attempt index
+  var idempotent = true;
+
+  var failSlider = document.getElementById('r-fail');
+  var failVal    = document.getElementById('r-fail-val');
+  failSlider.addEventListener('input', function(){ failVal.textContent = failSlider.value + '%'; });
+
+  var idemBtn = document.getElementById('r-idem');
+  idemBtn.addEventListener('click', function(){
+    idempotent = !idempotent;
+    idemBtn.classList.toggle('on', idempotent);
+    idemBtn.setAttribute('data-on', idempotent ? '1' : '0');
+    idemBtn.textContent = '🔑 Idempotency key: ' + (idempotent ? 'ON' : 'OFF');
+  });
+
+  function runBatch(){
+    var f = (+failSlider.value) / 100;
+    var jobs = [], deliveredCount = 0, dupCount = 0, deadCount = 0, totalAttempts = 0;
+
+    for (var i=0;i<10;i++){
+      var attempts = [];        // visual trail
+      var state = 'pending';    // deliv | dead
+      var delivered = false;    // did the provider already truly deliver?
+      var dupThisJob = 0;
+
+      for (var a=1; a<=MAX_ATTEMPTS; a++){
+        totalAttempts++;
+        var roll = Math.random();
+        // split the failure mass: ~40% of failures are "lost-ack" (really delivered)
+        var isFail = roll < f;
+        var isLostAck = isFail && (Math.random() < 0.4);
+
+        if (!isFail){
+          // clean success
+          if (delivered && !idempotent){ dupThisJob++; }   // we had already delivered on a lost-ack, now again
+          delivered = true;
+          attempts.push('✓');
+          state = 'deliv';
+          break;
+        } else if (isLostAck){
+          // the provider DID deliver, but we think it failed
+          if (idempotent){
+            // provider recorded the key; it counts as delivered, retry would be refused → stop
+            delivered = true;
+            attempts.push('≈');   // delivered-but-looked-failed, deduped
+            state = 'deliv';
+            break;
+          } else {
+            // no dedup: it delivered; we'll retry and (likely) deliver AGAIN
+            if (delivered){ dupThisJob++; }  // a prior delivery already happened
+            delivered = true;
+            attempts.push('≈');
+            // keep looping → the retry may deliver again (duplicate)
+          }
+        } else {
+          // hard fail → retry
+          attempts.push('✗');
+        }
+      }
+
+      if (state !== 'deliv'){
+        // ran out of attempts
+        if (delivered){
+          // delivered on a lost-ack but never got a clean ack; still delivered
+          state = 'deliv';
+        } else {
+          state = 'dead'; deadCount++;
+        }
+      }
+      if (state === 'deliv') deliveredCount++;
+      dupCount += dupThisJob;
+
+      jobs.push({ attempts: attempts, state: state, dup: dupThisJob });
+    }
+
+    // render
+    var strip = document.getElementById('retry-jobs');
+    strip.innerHTML = jobs.map(function(j, idx){
+      var cls = j.state === 'dead' ? 'dead' : (j.dup > 0 ? 'dup' : 'deliv');
+      var main = j.state === 'dead' ? '☠ dead-letter' : (j.dup > 0 ? '⚠ delivered ×'+(1+j.dup) : '✓ delivered');
+      var trail = j.attempts.map(function(s, ai){
+        var pre = ai>0 ? '<span style="color:#475569;">'+BACKOFF[ai]+'→</span>' : '';
+        var col = s==='✓' ? '#86efac' : (s==='≈' ? '#fcd34d' : '#fca5a5');
+        return pre + '<span style="color:'+col+';font-weight:800;">'+s+'</span>';
+      }).join(' ');
+      return '<div class="job-box '+cls+'" style="min-width:150px;text-align:left;">' +
+             '<span class="jb-main">#'+(idx+1)+' '+main+'</span>' +
+             '<span class="attempt-dots">'+trail+'</span></div>';
+    }).join('');
+
+    document.getElementById('r-deliv').textContent = deliveredCount;
+    document.getElementById('r-dup').textContent = dupCount;
+    document.getElementById('r-dead').textContent = deadCount;
+    document.getElementById('r-attempts').textContent = totalAttempts;
+
+    var el = document.getElementById('r-status');
+    if (!idempotent && dupCount > 0){
+      el.className = 'q-status bad';
+      el.innerHTML = '⚠ Idempotency OFF: <strong>'+dupCount+' duplicate'+(dupCount===1?'':'s')+'</strong> slipped through — each one is a message delivered, '+
+        'its ack lost, then re-sent on retry. Turn the key back ON and run again: duplicates vanish.';
+    } else if (deadCount > 0){
+      el.className = 'q-status warn';
+      el.innerHTML = '🔁 <strong>'+deliveredCount+'</strong> delivered, <strong>'+deadCount+'</strong> exhausted all 4 attempts and went to the '+
+        '<strong>dead-letter queue</strong> for a human — never silently dropped. Total attempts: <strong>'+totalAttempts+'</strong> for 10 jobs (retries amplify load).';
+    } else {
+      el.className = 'q-status ok';
+      el.innerHTML = '✅ <strong>'+deliveredCount+'/10</strong> delivered with <strong>0 duplicates</strong>'+
+        (idempotent ? ' — the idempotency key absorbed every lost-ack retry.' : '.')+
+        ' Backoff spaced the retries (1s, 2s, 4s) so the provider wasn’t hammered.';
+    }
+  }
+
+  document.getElementById('r-run').addEventListener('click', runBatch);
+  document.getElementById('r-reset').addEventListener('click', function(){
+    document.getElementById('retry-jobs').innerHTML = '';
+    ['r-deliv','r-dup','r-dead','r-attempts'].forEach(function(id){ document.getElementById(id).textContent='0'; });
+    var el = document.getElementById('r-status');
+    el.className='q-status info';
+    el.innerHTML='Press “Run the batch.” Then turn idempotency OFF and run again — watch duplicates appear from the lost-ack retries.';
+  });
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  roughjs (Excalidraw-style) diagrams
+  // ══════════════════════════════════════════════════════════════════════
+  var NS = 'http://www.w3.org/2000/svg';
+  function makeTxt(svg, x, y, text, color, size, weight, mono, anchor){
+    var t = document.createElementNS(NS, 'text');
+    t.setAttribute('x', x); t.setAttribute('y', y);
+    t.setAttribute('text-anchor', anchor || 'middle');
+    t.setAttribute('fill', color);
+    t.setAttribute('font-size', size);
+    if (weight) t.setAttribute('font-weight', weight);
+    t.setAttribute('font-family', mono ? "'JetBrains Mono',monospace" : "'Inter',system-ui,sans-serif");
+    t.textContent = text;
+    svg.appendChild(t);
+    return t;
+  }
+  function arrow(svg, rs, x1, y1, x2, y2, col){
+    var ang = Math.atan2(y2 - y1, x2 - x1);
+    svg.appendChild(rs.line(x1, y1, x2, y2, { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+    svg.appendChild(rs.line(x2, y2, x2 - 10*Math.cos(ang - 0.4), y2 - 10*Math.sin(ang - 0.4), { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+    svg.appendChild(rs.line(x2, y2, x2 - 10*Math.cos(ang + 0.4), y2 - 10*Math.sin(ang + 0.4), { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+  }
+
+  // ── DIAGRAM 1: the mega post office anchor ───────────────────────────
+  function drawAnchorDiagram(){
+    var svg = document.getElementById('anchor-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+
+    makeTxt(svg, 440, 26, 'THE MEGA POST OFFICE', '#e2e8f0', 15, 800);
+
+    // shops drop slips
+    svg.appendChild(rs.rectangle(28, 70, 120, 120, {stroke:'#64748b', strokeWidth:1.6, roughness:1, fill:'#64748b08', fillStyle:'solid'}));
+    makeTxt(svg, 88, 92, '🏪 SHOPS', '#cbd5e1', 11, 800);
+    makeTxt(svg, 88, 112, 'drop a SLIP', '#94a3b8', 9.5, 600);
+    makeTxt(svg, 88, 126, '"notify #42"', '#94a3b8', 9, 600, true);
+    makeTxt(svg, 88, 150, 'then walk away', '#94a3b8', 9, 600);
+    makeTxt(svg, 88, 170, '(never chase', '#94a3b8', 8.5, 600);
+    makeTxt(svg, 88, 182, 'a courier)', '#94a3b8', 8.5, 600);
+
+    // intake slot = queue
+    svg.appendChild(rs.rectangle(178, 90, 90, 80, {stroke:'#22c55e', strokeWidth:1.9, roughness:1, fill:'#22c55e10', fillStyle:'solid'}));
+    makeTxt(svg, 223, 118, '📨', '#e2e8f0', 20);
+    makeTxt(svg, 223, 146, 'INTAKE SLOT', '#86efac', 9.5, 800);
+    makeTxt(svg, 223, 160, '(queue)', '#86efac', 9, 700);
+    arrow(svg, rs, 148, 125, 176, 125, '#22c55e');
+
+    // sorting clerk = fan-out + preferences
+    svg.appendChild(rs.rectangle(300, 78, 160, 104, {stroke:'#a78bfa', strokeWidth:1.9, roughness:1, fill:'#a78bfa10', fillStyle:'solid'}));
+    makeTxt(svg, 380, 100, '🗂️ SORTING CLERK', '#c4b5fd', 11, 800);
+    makeTxt(svg, 380, 118, 'opens each address book', '#94a3b8', 9, 600);
+    makeTxt(svg, 380, 132, 'copies per wanted channel', '#c4b5fd', 9, 700);
+    makeTxt(svg, 380, 146, 'checks 🌙 do-not-disturb', '#94a3b8', 9, 600);
+    makeTxt(svg, 380, 160, '& torn-off flyers (opt-out)', '#94a3b8', 9, 600);
+    makeTxt(svg, 380, 176, '= fan-out + preferences', '#c4b5fd', 8.5, 700);
+    arrow(svg, rs, 268, 125, 298, 125, '#a78bfa');
+
+    // three belts to three couriers
+    var belts = [
+      {y:210, icon:'📧', name:'EMAIL belt', courier:'→ email courier', col:'#38bdf8', lc:'#7dd3fc'},
+      {y:258, icon:'📱', name:'TEXT belt',  courier:'→ sms carrier',   col:'#22c55e', lc:'#86efac'},
+      {y:306, icon:'🔔', name:'PUSH belt',  courier:'→ push gateway',  col:'#fbbf24', lc:'#fcd34d'}
+    ];
+    belts.forEach(function(b){
+      svg.appendChild(rs.rectangle(300, b.y, 150, 36, {stroke:b.col, strokeWidth:1.6, roughness:1, fill:b.col+'12', fillStyle:'solid'}));
+      makeTxt(svg, 320, b.y+23, b.icon, '#e2e8f0', 15, 800, false, 'middle');
+      makeTxt(svg, 388, b.y+16, b.name, b.lc, 9.5, 800);
+      makeTxt(svg, 388, b.y+29, 'separate belt', '#94a3b8', 8, 600);
+      // courier box
+      svg.appendChild(rs.rectangle(490, b.y, 130, 36, {stroke:b.col, strokeWidth:1.5, roughness:1, fill:'none'}));
+      makeTxt(svg, 555, b.y+22, b.courier, b.lc, 9, 700, false, 'middle');
+      arrow(svg, rs, 450, b.y+18, 488, b.y+18, b.col);
+    });
+    arrow(svg, rs, 380, 182, 360, 208, '#a78bfa');
+    makeTxt(svg, 225, 205, 'one slip → many parcels, one per channel the person wants', '#94a3b8', 9, 600, false, 'start');
+    makeTxt(svg, 300, 358, 'separate belts → a stuck courier can’t freeze the others', '#cbd5e1', 9, 700, false, 'start');
+
+    // return loop + lost & found
+    svg.appendChild(rs.rectangle(660, 90, 180, 80, {stroke:'#fb7185', strokeWidth:1.7, roughness:1, fill:'#fb718508', fillStyle:'solid'}));
+    makeTxt(svg, 750, 112, '🔁 RETURN LOOP', '#fca5a5', 11, 800);
+    makeTxt(svg, 750, 130, 'bounced? try again:', '#94a3b8', 9, 600);
+    makeTxt(svg, 750, 144, '1s → 2s → 4s (backoff)', '#fca5a5', 9, 700, true);
+    makeTxt(svg, 750, 160, 'still failing →', '#94a3b8', 9, 600);
+    svg.appendChild(rs.rectangle(660, 182, 180, 48, {stroke:'#fbbf24', strokeWidth:1.6, roughness:1, fill:'#fbbf2408', fillStyle:'solid'}));
+    makeTxt(svg, 750, 202, '📦 LOST & FOUND', '#fcd34d', 10.5, 800);
+    makeTxt(svg, 750, 218, 'dead-letter — a human looks', '#94a3b8', 8.5, 600);
+    arrow(svg, rs, 622, 258, 658, 150, '#fb7185');
+    makeTxt(svg, 640, 240, 'bounce', '#fca5a5', 8.5, 700, false, 'start');
+
+    // tracking ledger = idempotency
+    svg.appendChild(rs.rectangle(660, 258, 180, 70, {stroke:'#8b5cf6', strokeWidth:1.7, roughness:1, fill:'#8b5cf608', fillStyle:'solid'}));
+    makeTxt(svg, 750, 280, '🧾 TRACKING LEDGER', '#c4b5fd', 11, 800);
+    makeTxt(svg, 750, 298, 'every parcel gets a stamp', '#94a3b8', 9, 600);
+    makeTxt(svg, 750, 312, 'retried parcel delivered ONCE', '#c4b5fd', 8.8, 700);
+    makeTxt(svg, 750, 324, '= idempotency key', '#94a3b8', 8.5, 600);
+
+    makeTxt(svg, 440, 400, 'Drop the slip in the slot (queue) · clerk copies per wanted channel (fan-out + preferences) · separate belts to couriers (channel workers)', '#cbd5e1', 10, 700);
+    makeTxt(svg, 440, 420, 'bounced parcels loop then fall into lost-and-found (retry + dead-letter) · a tracking stamp stops double-delivery (idempotency).', '#94a3b8', 9.5, 600);
+    makeTxt(svg, 440, 444, 'A sick courier can’t break the shop. Nobody loses a message; nobody gets it twice.', '#86efac', 10, 700);
+  }
+
+  // ── DIAGRAM 2: the architecture ──────────────────────────────────────
+  function drawArchDiagram(){
+    var svg = document.getElementById('arch-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+
+    makeTxt(svg, 440, 24, 'EVENT → QUEUE → FAN-OUT → CHANNEL WORKERS → PROVIDERS', '#e2e8f0', 14.5, 800);
+
+    // producers
+    svg.appendChild(rs.rectangle(30, 70, 150, 120, {stroke:'#64748b', strokeWidth:1.7, roughness:1, fill:'#64748b08', fillStyle:'solid'}));
+    makeTxt(svg, 105, 92, '🧩 PRODUCERS', '#cbd5e1', 11, 800);
+    makeTxt(svg, 105, 112, 'order · auth · billing', '#94a3b8', 9, 600);
+    makeTxt(svg, 105, 132, 'publish({type,userId})', '#cbd5e1', 9, 700, true);
+    makeTxt(svg, 105, 152, 'then return — never', '#94a3b8', 9, 600);
+    makeTxt(svg, 105, 166, 'call a provider inline', '#94a3b8', 9, 600);
+
+    // ingestion queue
+    svg.appendChild(rs.rectangle(215, 80, 110, 100, {stroke:'#22c55e', strokeWidth:1.9, roughness:1, fill:'#22c55e08', fillStyle:'solid'}));
+    makeTxt(svg, 270, 104, '📨 QUEUE', '#86efac', 11.5, 800);
+    makeTxt(svg, 270, 122, 'durable buffer', '#94a3b8', 9, 600);
+    makeTxt(svg, 270, 136, '(Kafka / SQS)', '#94a3b8', 9, 600);
+    makeTxt(svg, 270, 156, 'absorbs spikes,', '#86efac', 8.8, 700);
+    makeTxt(svg, 270, 168, 'survives outages', '#86efac', 8.8, 700);
+    arrow(svg, rs, 180, 125, 213, 125, '#22c55e');
+
+    // notification service
+    svg.appendChild(rs.rectangle(360, 70, 180, 120, {stroke:'#a78bfa', strokeWidth:2, roughness:1, fill:'#a78bfa08', fillStyle:'solid'}));
+    makeTxt(svg, 450, 92, '🗂️ NOTIFICATION SVC', '#c4b5fd', 11, 800);
+    makeTxt(svg, 450, 110, '1. resolve recipients', '#cbd5e1', 9, 600);
+    makeTxt(svg, 450, 124, '2. check preferences', '#cbd5e1', 9, 600);
+    makeTxt(svg, 450, 138, '3. render template', '#cbd5e1', 9, 600);
+    makeTxt(svg, 450, 152, '4. FAN OUT per channel', '#c4b5fd', 9, 700);
+    makeTxt(svg, 450, 172, '(recipients × channels)', '#94a3b8', 8.5, 600);
+    arrow(svg, rs, 325, 125, 358, 125, '#a78bfa');
+
+    // preference + template stores
+    svg.appendChild(rs.rectangle(360, 206, 85, 46, {stroke:'#38bdf8', strokeWidth:1.5, roughness:1, fill:'#38bdf808', fillStyle:'solid'}));
+    makeTxt(svg, 402, 226, '🎚️ prefs', '#7dd3fc', 9.5, 800);
+    makeTxt(svg, 402, 240, '(cached)', '#94a3b8', 8, 600);
+    svg.appendChild(rs.rectangle(455, 206, 85, 46, {stroke:'#38bdf8', strokeWidth:1.5, roughness:1, fill:'#38bdf808', fillStyle:'solid'}));
+    makeTxt(svg, 497, 226, '📝 templates', '#7dd3fc', 9, 800);
+    makeTxt(svg, 497, 240, '(versioned)', '#94a3b8', 8, 600);
+    arrow(svg, rs, 450, 190, 450, 204, '#38bdf8');
+
+    // per-channel queues + workers + providers
+    var chans = [
+      {y:285, icon:'📧', q:'email q', w:'email worker', p:'SES / SendGrid', col:'#38bdf8', lc:'#7dd3fc'},
+      {y:330, icon:'📱', q:'sms q',   w:'sms worker',   p:'Twilio',        col:'#22c55e', lc:'#86efac'},
+      {y:375, icon:'🔔', q:'push q',  w:'push worker',  p:'APNs / FCM',    col:'#fbbf24', lc:'#fcd34d'},
+      {y:420, icon:'💬', q:'inapp q', w:'inapp worker', p:'WebSocket push',col:'#8b5cf6', lc:'#c4b5fd'}
+    ];
+    makeTxt(svg, 250, 272, 'PER-CHANNEL QUEUES', '#94a3b8', 9.5, 800, false, 'start');
+    makeTxt(svg, 470, 272, 'WORKERS (retry·backoff·idempotency·DLQ)', '#94a3b8', 9.5, 800, false, 'start');
+    makeTxt(svg, 735, 272, 'PROVIDERS', '#94a3b8', 9.5, 800, false, 'start');
+    chans.forEach(function(c){
+      svg.appendChild(rs.rectangle(250, c.y, 120, 34, {stroke:c.col, strokeWidth:1.5, roughness:1, fill:c.col+'10', fillStyle:'solid'}));
+      makeTxt(svg, 272, c.y+22, c.icon, '#e2e8f0', 13);
+      makeTxt(svg, 320, c.y+20, c.q, c.lc, 9.5, 800);
+      svg.appendChild(rs.rectangle(455, c.y, 130, 34, {stroke:c.col, strokeWidth:1.5, roughness:1, fill:'none'}));
+      makeTxt(svg, 520, c.y+21, c.w, c.lc, 9.5, 700, false, 'middle');
+      svg.appendChild(rs.rectangle(665, c.y, 150, 34, {stroke:c.col, strokeWidth:1.5, roughness:1, fill:c.col+'08', fillStyle:'solid'}));
+      makeTxt(svg, 740, c.y+21, c.p, c.lc, 9, 700, false, 'middle');
+      arrow(svg, rs, 370, c.y+17, 453, c.y+17, c.col);
+      arrow(svg, rs, 585, c.y+17, 663, c.y+17, c.col);
+    });
+    // fan-out from notif svc to the channel queues
+    arrow(svg, rs, 450, 252, 310, 283, '#a78bfa');
+    makeTxt(svg, 300, 262, 'one job per (recipient × channel)', '#c4b5fd', 8.5, 700, false, 'start');
+
+    // dead-letter + tracking (bottom)
+    svg.appendChild(rs.rectangle(455, 470, 130, 34, {stroke:'#fbbf24', strokeWidth:1.5, roughness:1, fill:'#fbbf2408', fillStyle:'solid'}));
+    makeTxt(svg, 520, 491, '📦 dead-letter q', '#fcd34d', 9, 800, false, 'middle');
+    arrow(svg, rs, 520, 458, 520, 468, '#fbbf24');
+    makeTxt(svg, 600, 486, '← stubborn failures parked for a human', '#94a3b8', 8.5, 600, false, 'start');
+
+    svg.appendChild(rs.rectangle(665, 420, 150, 34, {stroke:'#64748b', strokeWidth:1.4, roughness:1, fill:'none'}));
+    makeTxt(svg, 740, 441, '🧾 tracking / status', '#94a3b8', 9, 700, false, 'middle');
+
+    makeTxt(svg, 440, 530, 'Events flow in through ONE slot; the service fans them out across per-channel queues; workers deliver with retries + a tracking stamp.', '#cbd5e1', 10, 700);
+    makeTxt(svg, 440, 548, 'Separate queues per channel keep a slow SMS provider from backing up email. A down provider just means events wait — orders never break.', '#94a3b8', 9.5, 600);
+  }
+
+  // ── DIAGRAM 3: the retry + idempotency delivery loop ─────────────────
+  function drawRetryDiagram(){
+    var svg = document.getElementById('retry-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+
+    makeTxt(svg, 440, 24, 'ONE JOB MEETS A FLAKY PROVIDER', '#e2e8f0', 15, 800);
+
+    // worker
+    svg.appendChild(rs.rectangle(40, 70, 150, 90, {stroke:'#a78bfa', strokeWidth:1.9, roughness:1, fill:'#a78bfa08', fillStyle:'solid'}));
+    makeTxt(svg, 115, 94, '⚙️ CHANNEL WORKER', '#c4b5fd', 10.5, 800);
+    makeTxt(svg, 115, 114, 'pulls a job, carries', '#94a3b8', 9, 600);
+    makeTxt(svg, 115, 128, 'an idempotency KEY', '#c4b5fd', 9.5, 700);
+    makeTxt(svg, 115, 146, 'key = evt+user+chan', '#94a3b8', 8.5, 600, true);
+
+    // provider
+    svg.appendChild(rs.rectangle(360, 60, 170, 110, {stroke:'#38bdf8', strokeWidth:2, roughness:1, fill:'#38bdf808', fillStyle:'solid'}));
+    makeTxt(svg, 445, 84, '📮 PROVIDER', '#7dd3fc', 11.5, 800);
+    makeTxt(svg, 445, 104, 'records each KEY it', '#94a3b8', 9, 600);
+    makeTxt(svg, 445, 118, 'has already delivered', '#94a3b8', 9, 600);
+    makeTxt(svg, 445, 138, 'repeat key → ignored', '#7dd3fc', 9.5, 700);
+    makeTxt(svg, 445, 154, '(no duplicate send)', '#7dd3fc', 9, 700);
+
+    // attempts
+    arrow(svg, rs, 190, 95, 358, 90, '#22c55e');
+    makeTxt(svg, 270, 82, 'attempt 1', '#86efac', 9, 700);
+    makeTxt(svg, 270, 112, '✗ timeout', '#fca5a5', 9, 700);
+    arrow(svg, rs, 358, 118, 192, 125, '#fb7185');
+
+    // backoff loop under
+    svg.appendChild(rs.rectangle(230, 190, 420, 54, {stroke:'#fbbf24', strokeWidth:1.6, roughness:1, fill:'#fbbf2408', fillStyle:'solid'}));
+    makeTxt(svg, 440, 210, '🔁 RETRY with EXPONENTIAL BACKOFF + JITTER', '#fcd34d', 10.5, 800);
+    makeTxt(svg, 440, 230, 'wait 1s → 2s → 4s → 8s … (jittered so a million retries don’t fire in lockstep)', '#94a3b8', 9, 600);
+    arrow(svg, rs, 300, 170, 300, 188, '#fbbf24');
+    makeTxt(svg, 150, 210, 'attempt 2,3…', '#fcd34d', 9, 700, false, 'start');
+    arrow(svg, rs, 230, 217, 192, 150, '#fbbf24');
+
+    // success branch
+    svg.appendChild(rs.rectangle(360, 262, 150, 44, {stroke:'#22c55e', strokeWidth:1.7, roughness:1, fill:'#22c55e10', fillStyle:'solid'}));
+    makeTxt(svg, 435, 282, '✓ DELIVERED (once)', '#86efac', 10, 800);
+    makeTxt(svg, 435, 297, 'record status', '#94a3b8', 8.5, 600);
+    arrow(svg, rs, 440, 244, 435, 260, '#22c55e');
+
+    // dead-letter branch
+    svg.appendChild(rs.rectangle(560, 262, 170, 44, {stroke:'#fb7185', strokeWidth:1.7, roughness:1, fill:'#fb718510', fillStyle:'solid'}));
+    makeTxt(svg, 645, 280, '☠ DEAD-LETTER QUEUE', '#fca5a5', 9.5, 800);
+    makeTxt(svg, 645, 296, 'after 4 tries — never dropped', '#94a3b8', 8.3, 600);
+    arrow(svg, rs, 600, 244, 620, 260, '#fb7185');
+
+    makeTxt(svg, 170, 282, 'budget runs out →', '#fca5a5', 9, 700, false, 'start');
+
+    makeTxt(svg, 440, 332, 'At-least-once (retry + dead-letter, so nothing is lost) + idempotency key (so a retry has no extra effect) = EFFECTIVELY-ONCE.', '#cbd5e1', 10, 700);
+    makeTxt(svg, 440, 350, 'You cannot get exactly-once DELIVERY over an unreliable network — you get exactly-once EFFECT.', '#86efac', 9.5, 700);
+  }
+
+  function drawAll(){ drawAnchorDiagram(); drawArchDiagram(); drawRetryDiagram(); }
+  if (document.readyState === 'complete' || document.readyState === 'interactive') {
+    setTimeout(drawAll, 0);
+  } else {
+    document.addEventListener('DOMContentLoaded', drawAll);
+  }
+
+  // initial widget render
+  renderUsers();
+  renderFan();
+})();
+</script>
+
+</body>
+</html>
