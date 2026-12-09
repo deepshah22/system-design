@@ -1,0 +1,1280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Day 51: Design an E-commerce Platform | System Design Mastery</title>
+  <meta name="description" content="Yesterday we built the bell that tells a customer 'your order shipped.' Today we build the whole store around it: an e-commerce platform — catalog, search, cart, checkout, inventory, payments and order orchestration — serving millions of browsers and thousands of buyers at once, without ever overselling the last item or charging anyone twice. 'Design an E-commerce Platform' turns on one instinct: split the system in two. First, the browse path is cheap and must be fast and huge — catalog and search are read-heavy by a factor of hundreds, so you lean on CDNs, caches, read replicas and a search index, and you happily accept eventual consistency (a price that's a few seconds stale is fine). Second, the buy path is sacred and must be correct — checkout touches inventory, payment and orders at once, so you reserve stock atomically before you charge (never oversell), charge exactly once with an idempotency key (never double-charge), and because you can't hold one ACID transaction across three separate services you orchestrate the commit as a saga with compensations (if payment fails, release the reservation; if order creation crashes after the charge, refund). You'll run two live widgets — an oversell simulator where concurrent buyers race for limited stock under naive read-then-write versus atomic reserve, and a checkout-saga player where you inject a failure at any step and watch compensations roll everything back while an idempotency key stops a double charge — plus three Excalidraw-style diagrams of the grand-department-store anchor, the full browse-and-buy architecture, and the checkout saga." />
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { display:flex; align-items:center; gap:.5rem; font-size:.8rem; color:var(--text-muted); margin-bottom:1.5rem; }
+    .breadcrumb a { color: var(--text-muted); } .breadcrumb a:hover { color: var(--accent-light); }
+    .breadcrumb-sep { opacity: .4; }
+    .day-meta { display:flex; align-items:center; gap:.75rem; margin-bottom:1.25rem; flex-wrap:wrap; }
+    .meta-pill { display:inline-flex; align-items:center; gap:.35rem; font-size:.75rem; font-weight:600; color:var(--text-muted); background:var(--bg-card); border:1px solid var(--border); padding:.25rem .65rem; border-radius:20px; }
+    .day-hero h1 { font-size: clamp(1.7rem, 4vw, 2.8rem); margin-bottom: 1rem; }
+    .day-hero .lead { font-size: 1.1rem; color: var(--text-secondary); max-width: 700px; margin-bottom: 1.75rem; }
+    .day-hero-actions { display:flex; gap:.75rem; flex-wrap:wrap; }
+    .page-layout { display:grid; grid-template-columns: 220px 1fr; gap:3rem; align-items:start; margin-top:2.5rem; }
+    @media (max-width: 900px) { .page-layout { grid-template-columns: 1fr; } .toc-sidebar { display:none; } }
+    .toc-sidebar { position: sticky; top: 80px; }
+    .toc-title { font-size:.7rem; font-weight:700; text-transform:uppercase; letter-spacing:.08em; color:var(--text-muted); margin-bottom:.75rem; }
+    .toc a { display:block; font-size:.8rem; color:var(--text-muted); padding:.3rem 0; border-left:2px solid transparent; padding-left:.75rem; text-decoration:none; transition:all .15s; }
+    .toc a:hover, .toc a.active { color: var(--accent-light); border-left-color: var(--accent); }
+    section { margin-bottom: 2.75rem; }
+    section h2 { font-size: 1.5rem; margin-bottom: 1rem; }
+    section h3 { font-size: 1.1rem; margin: 1.25rem 0 .6rem; }
+    section p, section li { color: var(--text-secondary); line-height: 1.75; }
+    .algo-table { width:100%; border-collapse: collapse; margin: 1rem 0; font-size: .88rem; }
+    .algo-table th, .algo-table td { border:1px solid var(--border); padding:.6rem .8rem; text-align:left; vertical-align:top; }
+    .algo-table th { background: var(--bg-secondary); }
+    .algo-table code { white-space: nowrap; }
+    .page-nav { display:flex; justify-content:space-between; padding-top:2rem; border-top:1px solid var(--border); font-size:.9rem; gap:1rem; }
+    .page-nav a { color: var(--accent); text-decoration:none; font-weight:600; }
+    .coming-soon-link { opacity: .5; pointer-events: none; }
+    .diagram-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; margin: 1rem 0; overflow-x:auto; }
+    .diagram-box svg { display:block; margin: 0 auto; }
+    .flow-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.25rem 1.5rem; margin: 1rem 0; }
+    .flow-step { display:flex; gap:.75rem; align-items:flex-start; padding:.6rem 0; border-bottom:1px dashed var(--border); }
+    .flow-step:last-child { border-bottom:none; }
+    .flow-step strong { color: var(--text-primary); }
+    .flow-step > span.n { font-weight:800; color: var(--accent-light); min-width:1.6rem; font-family:'JetBrains Mono',monospace; }
+    .pillar-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:1rem; margin:1rem 0 1.5rem; }
+    .pillar-card { background: var(--bg-card); border:1px solid var(--border); border-left-width:4px; border-radius: var(--radius); padding:1rem 1.2rem; }
+    .pillar-card.conf { border-left-color:#38bdf8; } .pillar-card.integ { border-left-color:#a78bfa; } .pillar-card.avail { border-left-color:#22c55e; } .pillar-card.amber { border-left-color:#fbbf24; }
+    .pillar-card h4 { margin:0 0 .4rem; font-size:1.02rem; display:flex; align-items:center; gap:.4rem; }
+    .pillar-card.conf h4 { color:#7dd3fc; } .pillar-card.integ h4 { color:#c4b5fd; } .pillar-card.avail h4 { color:#86efac; } .pillar-card.amber h4 { color:#fcd34d; }
+    .pillar-card p { margin:.25rem 0; font-size:.83rem; }
+    .code-label { font-size:.68rem; text-transform:uppercase; letter-spacing:.06em; color:var(--text-muted); margin:1rem 0 .1rem; font-weight:700; }
+    .mode-toggle { display:inline-flex; gap:.4rem; background:var(--bg-secondary); padding:.3rem; border-radius:10px; margin-bottom:1.1rem; border:1px solid var(--border); flex-wrap:wrap; }
+    .mode-toggle button { border:none; background:transparent; color:var(--text-muted); font-weight:700; font-size:.82rem; padding:.45rem .9rem; border-radius:7px; cursor:pointer; transition:all .15s; }
+    .mode-toggle button.active { background: var(--accent); color:#fff; }
+    .sim-panel { display:none; } .sim-panel.active { display:block; }
+    .q-status { text-align:center; font-weight:700; font-size:.88rem; padding:.55rem 1rem; border-radius: var(--radius); margin:.75rem 0 1rem; line-height:1.6; }
+    .q-status.ok { background:#22c55e18; color:#22c55e; border:1px solid #22c55e55; }
+    .q-status.warn { background:#f59e0b18; color:#fbbf24; border:1px solid #f59e0b55; }
+    .q-status.bad { background:#fb718518; color:#fb7185; border:1px solid #fb718555; }
+    .q-status.info { background:#38bdf818; color:#7dd3fc; border:1px solid #38bdf855; }
+    .sim-controls { display:flex; gap:.6rem; flex-wrap:wrap; align-items:center; margin:.5rem 0 1rem; }
+    .stat-row { display:flex; gap:.6rem; flex-wrap:wrap; margin:.9rem 0; }
+    .stat-chip { flex:1; min-width:110px; background:var(--bg-card); border:1px solid var(--border); border-radius:var(--radius); padding:.6rem .8rem; text-align:center; }
+    .stat-chip .sv { font-size:1.2rem; font-weight:800; color:var(--text-primary); font-family:'JetBrains Mono',monospace; }
+    .stat-chip .sv.good { color:#86efac; } .stat-chip .sv.warn { color:#fbbf24; } .stat-chip .sv.blue { color:#7dd3fc; } .stat-chip .sv.bad { color:#fca5a5; } .stat-chip .sv.violet { color:#c4b5fd; }
+    .stat-chip .sl { font-size:.65rem; text-transform:uppercase; letter-spacing:.04em; color:var(--text-muted); margin-top:.2rem; }
+    .rule-box { background:var(--bg-secondary); border:1px solid var(--border); border-radius:var(--radius); padding:.9rem 1.1rem; margin:1rem 0; font-size:.84rem; }
+    .rule-box code { font-family:'JetBrains Mono',monospace; color:#7dd3fc; }
+    .diagram-caption { font-size:.76rem; color:var(--text-muted); text-align:center; margin-top:.3rem; }
+    /* ── e-commerce widgets ──────────────────────────────────── */
+    .range-wrap { display:flex; align-items:center; gap:.6rem; font-size:.8rem; color:var(--text-muted); flex-wrap:wrap; }
+    .range-wrap input[type=range] { accent-color:#8b5cf6; }
+    .toggle-pill { display:inline-flex; align-items:center; gap:.4rem; font-size:.8rem; font-weight:700; color:#cbd5e1; cursor:pointer; user-select:none; border:1.5px solid var(--border); background:#0b1120; border-radius:8px; padding:.35rem .65rem; }
+    .toggle-pill.on { border-color:#8b5cf6; background:#8b5cf618; color:#c4b5fd; }
+    .legend-row { display:flex; gap:1.1rem; flex-wrap:wrap; font-size:.7rem; color:var(--text-muted); margin:.5rem 0 .2rem; }
+    .legend-row span i { display:inline-block; width:11px; height:11px; border-radius:3px; margin-right:.3rem; vertical-align:middle; border:1.5px solid; font-style:normal; }
+    .legend-row i.l-got { background:#22c55e12; border-color:#22c55e; }
+    .legend-row i.l-over { background:#fb718518; border-color:#fb7185; }
+    .legend-row i.l-rej { background:#0b1120; border-color:#475569; }
+    /* stock meter */
+    .stock-meter { display:flex; align-items:center; gap:.6rem; margin:.5rem 0 .3rem; font-size:.8rem; color:var(--text-muted); flex-wrap:wrap; }
+    .stock-pips { display:flex; gap:4px; }
+    .stock-pip { width:16px; height:22px; border-radius:4px; border:1.5px solid #22c55e; background:#22c55e22; }
+    .stock-pip.gone { border-color:#475569; background:#0b1120; }
+    .stock-pip.over { border-color:#fb7185; background:#fb718533; }
+    /* buyer chips */
+    .buyer-strip { display:flex; flex-wrap:wrap; gap:5px; margin:.6rem 0; }
+    .buyer-box { font-family:'JetBrains Mono',monospace; border:1.5px solid var(--border); border-radius:6px; padding:.34rem .45rem; min-width:118px; text-align:left; background:#0b1120; transition:all .15s; }
+    .buyer-box .bb-main { font-size:.68rem; font-weight:800; display:block; }
+    .buyer-box .bb-sub { font-size:.58rem; margin-top:.15rem; color:#64748b; display:block; }
+    .buyer-box.got { border-color:#22c55e; background:#22c55e12; } .buyer-box.got .bb-main { color:#86efac; }
+    .buyer-box.over { border-color:#fb7185; background:#fb718518; } .buyer-box.over .bb-main { color:#fca5a5; }
+    .buyer-box.rej { border-color:#475569; background:#0b1120; opacity:.7; } .buyer-box.rej .bb-main { color:#94a3b8; }
+    /* saga track */
+    .saga-track { display:flex; flex-wrap:wrap; gap:.55rem; margin:.8rem 0; }
+    .saga-step { flex:1; min-width:150px; border:1.5px solid var(--border); border-radius:10px; padding:.65rem .75rem; background:#0b1120; transition:all .2s; position:relative; }
+    .saga-step .ss-n { font-family:'JetBrains Mono',monospace; font-size:.6rem; font-weight:800; color:#64748b; letter-spacing:.05em; }
+    .saga-step .ss-name { font-size:.84rem; font-weight:800; color:#cbd5e1; margin:.15rem 0; }
+    .saga-step .ss-state { font-size:.68rem; font-weight:700; color:#64748b; }
+    .saga-step.active { border-color:#38bdf8; background:#38bdf812; box-shadow:0 0 0 3px #38bdf81f; }
+    .saga-step.active .ss-state { color:#7dd3fc; }
+    .saga-step.done { border-color:#22c55e; background:#22c55e10; } .saga-step.done .ss-state { color:#86efac; } .saga-step.done .ss-name { color:#86efac; }
+    .saga-step.fail { border-color:#fb7185; background:#fb718514; } .saga-step.fail .ss-state { color:#fca5a5; } .saga-step.fail .ss-name { color:#fca5a5; }
+    .saga-step.comp { border-color:#fbbf24; background:#fbbf2412; } .saga-step.comp .ss-state { color:#fcd34d; } .saga-step.comp .ss-name { color:#fcd34d; }
+    .saga-step.dup { border-color:#fb7185; background:#fb718522; }
+    .scenario-pick { display:flex; gap:.45rem; flex-wrap:wrap; margin:.3rem 0 .8rem; }
+    .scenario-pill { border:1.5px solid var(--border); background:#0b1120; color:#cbd5e1; border-radius:8px; padding:.45rem .7rem; font-size:.78rem; font-weight:700; cursor:pointer; transition:all .15s; }
+    .scenario-pill.active { border-color:#8b5cf6; background:#8b5cf618; color:#c4b5fd; }
+  </style>
+</head>
+<body>
+
+<nav class="nav">
+  <div class="container nav-inner">
+    <a href="../index.html" class="nav-logo"><span class="nav-logo-icon">⚙</span> System Design Mastery</a>
+    <div class="nav-center">
+      <div class="nav-progress-bar"><div class="nav-progress-fill"></div></div>
+      <span class="nav-progress-label">0/90 days</span>
+    </div>
+    <div class="nav-actions"><a href="../index.html" class="btn btn-ghost btn-sm">← All Days</a></div>
+  </div>
+</nav>
+
+<div class="day-hero">
+  <div class="container">
+    <div class="breadcrumb">
+      <a href="../index.html">Home</a><span class="breadcrumb-sep">/</span>
+      <a href="../index.html#phases">Phase 2: Intermediate Systems</a><span class="breadcrumb-sep">/</span>
+      <span>Day 51</span>
+    </div>
+    <div class="day-meta">
+      <span class="meta-pill">📅 Day 51 of 90</span>
+      <span class="meta-pill">⏱ ~42 min read</span>
+      <span class="meta-pill">📗 Phase 2 — Intermediate Systems</span>
+      <span class="meta-pill">🗂 Week 7 — Classic System Designs</span>
+    </div>
+    <h1>Design an E-commerce Platform<br><span style="color:var(--accent)">Browse Cheaply, Buy Sacredly</span></h1>
+    <p class="lead">
+      Yesterday we built the bell that tells a customer “your order shipped.” Today we build the <strong>whole store</strong> around it — catalog, search,
+      cart, checkout, inventory, payments and order orchestration — serving <strong>millions of browsers and thousands of buyers at once</strong>, without ever
+      overselling the last item or charging anyone twice. “Design an E-commerce Platform” turns on one instinct: <strong>split the system in two</strong>. The
+      <strong>browse path</strong> is <em>cheap</em> — catalog and search are read-heavy by a factor of hundreds, so you lean on CDNs, caches, read replicas and a
+      search index, and you happily accept <em>eventual consistency</em> (a price a few seconds stale is fine). The <strong>buy path</strong> is <em>sacred</em> —
+      checkout touches inventory, payment and orders all at once, so you <strong>reserve stock atomically before you charge</strong> (never oversell),
+      <strong>charge exactly once with an idempotency key</strong> (never double-charge), and because you can't hold one ACID transaction across three separate
+      services you orchestrate the commit as a <strong>saga with compensations</strong> (payment fails → release the reservation; the order service crashes
+      after the charge → refund). You'll run two live widgets — an <strong>oversell simulator</strong> and a <strong>checkout-saga player</strong> — and study
+      three Excalidraw-style diagrams.
+    </p>
+    <div class="day-hero-actions">
+      <button id="mark-complete-btn" class="btn btn-primary">Mark as Complete</button>
+      <a href="#practice" class="btn btn-ghost">Practice Questions</a>
+    </div>
+  </div>
+</div>
+
+<div class="container">
+  <div class="page-layout">
+
+    <aside class="toc-sidebar">
+      <nav class="toc">
+        <div class="toc-title">On this page</div>
+        <a href="#anchor">Visual Anchor</a>
+        <a href="#story">The Story</a>
+        <a href="#model">Mental Model</a>
+        <a href="#sim">Try It Yourself</a>
+        <a href="#why">Why This Problem Exists</a>
+        <a href="#design">The Design, Step by Step</a>
+        <a href="#core">The Heart: Browse vs Buy</a>
+        <a href="#inventory">Inventory, Idempotency &amp; the Saga</a>
+        <a href="#scale">Scaling Catalog &amp; Checkout</a>
+        <a href="#tradeoffs">The Hard Parts</a>
+        <a href="#palace">Memory Palace</a>
+        <a href="#graph">Connections</a>
+        <a href="#mistakes">Common Mistakes</a>
+        <a href="#recall">Active Recall</a>
+        <a href="#realworld">Real-World Engineering</a>
+        <a href="#flashcards">Flashcards</a>
+        <a href="#practice">Memory Test</a>
+        <a href="#takeaway">Takeaway</a>
+      </nav>
+    </aside>
+
+    <main>
+
+      <section id="anchor">
+        <h2>Visual Memory Anchor</h2>
+        <div class="anchor-card">
+          <div class="anchor-emoji">🏬 🛒 🧾 📦 🧑‍💼 🔄</div>
+          <div class="anchor-text">
+            <h4>Picture this</h4>
+            <p>Picture a <strong>grand department store</strong> on the busiest shopping day of the year. Out front, enormous <strong>display windows</strong>
+            show off every product — thousands of people stream past them, pressing their noses to the glass. Nobody has to <em>ask permission</em> to look;
+            the windows are just copies of copies, reprinted and posted everywhere so the crowd never bottlenecks. If a price tag in one window is a few seconds
+            out of date, no harm done. This is the <strong>browse path</strong>: cheap, massively copied, and perfectly happy being <em>slightly stale</em>.</p>
+            <p>When you finally decide to buy, you pick up a <strong>shopping cart</strong> and wheel it around. The cart is <em>yours</em> and a little flimsy —
+            leave it in an aisle for twenty minutes and a clerk may quietly empty it. Then you roll up to the <strong>checkout counter</strong>, and everything
+            changes. Buying is a <strong>sacred ritual</strong>, and a careful <strong>floor manager</strong> runs it as a strict sequence. First she radios the
+            <strong>stockroom clerk</strong>: “Hold one of these for this customer.” The clerk physically moves the item onto a <em>reserved shelf</em> with your
+            name on it — the instant he does, <em>nobody else can grab that exact unit</em>, so two shoppers can never both buy the last one. Next she sends you
+            to the <strong>payment desk</strong>, which stamps your receipt with a <strong>unique transaction number</strong>; if your card machine hiccups and
+            you tap twice, the desk sees the same number and refuses to charge you again. Only once the hold and the payment both succeed does she write the
+            <strong>order into the ledger</strong> and ring the bell to the <strong>loading dock</strong> to ship it.</p>
+            <p>And here's the part that makes her a <em>great</em> manager: she can <strong>undo any step</strong>. If the payment desk declines your card, she
+            radios the stockroom — “put it back on the floor” — so the reserved item returns to inventory. If something goes wrong <em>after</em> you've paid
+            (the ledger computer crashes), she walks back to the payment desk and issues a <strong>refund</strong>, then releases the hold. She never pretends
+            the whole thing happened in one magic instant — she can't, because the stockroom, the payment desk and the ledger are three different departments.
+            Instead she runs the steps <em>in order</em> and keeps an <strong>“undo” for each one</strong>. Hold the whole picture: <strong>cheap copied windows
+            anyone can browse (catalog + CDN + cache), a flimsy personal cart (session store), and a sacred checkout counter where a manager reserves stock
+            (no oversell), stamps the receipt once (idempotent payment), writes the order, and can undo each step in reverse if anything fails (a saga with
+            compensations).</strong> That department store <em>is</em> an e-commerce platform.</p>
+          </div>
+        </div>
+
+        <div class="diagram-box">
+          <svg id="anchor-diagram" width="880" height="470" viewBox="0 0 880 470"></svg>
+          <div class="diagram-caption">The grand department store: crowds browse cheap copied windows (catalog/CDN), fill a flimsy personal cart (session), then a floor manager runs the sacred checkout — reserve stock, stamp the receipt once, write the order — and can undo each step in reverse if anything fails.</div>
+        </div>
+      </section>
+
+      <section id="story">
+        <h2>The Story</h2>
+        <div class="story-box">
+          <p>
+            <span class="story-character">Priya</span> was asked to “design an online store,” and her v1 was the textbook monolith: one service, one big SQL
+            database, every page and every click hitting it directly. The product page ran <code>SELECT * FROM products WHERE id = ?</code>; checkout ran one
+            fat database transaction that decremented stock, inserted a payment row, and inserted an order row — all in a single <code>BEGIN … COMMIT</code>. In
+            the demo it was beautiful. Then the interviewer turned on the crowd.
+          </p>
+          <p>
+            “It's a flash sale — <em>two million</em> people are refreshing the product page at once.” The database melted: ninety-nine percent of that traffic
+            was just <em>reading</em> the same product, and Priya was serving every read off her one precious primary. “Now the payment provider takes twelve
+            seconds tonight.” Her fat checkout transaction held a <strong>row lock on the product</strong> for twelve seconds <em>while waiting on an external
+            API</em> — so the whole store's inventory rows jammed behind one slow card swipe. “Now two shoppers click <em>Buy</em> on the last unit at the exact
+            same millisecond.” Both transactions read <code>stock = 1</code>, both wrote <code>stock = 0</code>, both succeeded — she'd <strong>sold one item
+            twice</strong>. “And a customer's network dropped the response after checkout, so they clicked Buy again — and got charged <em>twice</em>.”
+          </p>
+          <p>
+            So Priya rebuilt the store around one split: <strong>browsing is cheap, buying is sacred.</strong> The product and search pages became a
+            <strong>read path</strong> served from a <strong>CDN and cache</strong> off <strong>read replicas</strong>, happily a few seconds stale — the flash
+            sale now hit edge caches, not her primary. The cart moved into a fast <strong>session store</strong>. And checkout stopped being one giant
+            transaction. It became a short, careful <strong>saga</strong>: <em>first</em> reserve the unit with an <strong>atomic conditional
+            decrement</strong> (<code>UPDATE … SET stock = stock − 1 WHERE stock &gt; 0</code>) so the last item can only be taken once; <em>then</em> call the
+            payment provider <em>outside</em> any lock, carrying an <strong>idempotency key</strong> so a retried click can't double-charge; <em>then</em> write
+            the order and emit an <code>order.placed</code> event (which Day 50's notification system turns into “your order shipped”). And every step got an
+            <strong>undo</strong>: payment declined → release the reservation; order write crashes → refund and release. One split, one refusal — <em>never sell
+            what you haven't reserved, and never charge what you can't stamp</em> — and every one of those dials stopped breaking the store.
+          </p>
+        </div>
+      </section>
+
+      <section id="model">
+        <div class="model-card">
+          <div class="model-label">What should stay in your head</div>
+          <div class="model-statement">An e-commerce platform is <strong>two systems wearing one coat</strong>. <strong>(1) The browse path is cheap and
+          eventually consistent:</strong> catalog and search are read-heavy by hundreds to one, so you serve them from <em>CDNs, caches, read replicas and a
+          search index</em> and accept that a price or stock badge can be a few seconds stale — availability and scale beat perfect freshness here.
+          <strong>(2) The buy path is sacred and strongly consistent — but only on the few rows that matter:</strong> checkout must <em>never oversell</em> and
+          <em>never double-charge</em>. You get no-oversell with an <strong>atomic reservation</strong> (a conditional decrement / row-level reserve, held with a
+          short TTL), never a read-then-write. You get no-double-charge with an <strong>idempotency key</strong> on every payment call. And because checkout
+          spans <em>three separate services</em> (inventory, payment, orders) you <em>cannot</em> wrap them in one ACID transaction — so you run a <strong>saga:
+          a sequence of local commits, each with a compensating undo</strong> (reserve↔release, charge↔refund), driven forward by events. One-line test:
+          <em>let the crowd browse cheap copies of the windows, give each shopper a flimsy cart, and at the counter reserve the unit before you charge, charge it
+          exactly once, write the order — and keep an undo for every step so a failure rolls back instead of leaving money taken and stock gone.</em></div>
+        </div>
+      </section>
+
+      <section id="sim">
+        <h2>Try It Yourself — Don't Oversell, Don't Double-Charge</h2>
+        <div class="sim-box">
+          <p>Two working demos for the two scariest bugs in any store. In <strong>The Oversell Problem</strong> you send a crowd of concurrent buyers at a few
+          units of stock and compare a naive <em>read-then-write</em> against an <em>atomic reserve</em> — and watch the last item get sold two, three, five
+          times over. In <strong>The Checkout Saga</strong> you inject a failure at any step and watch compensating transactions roll everything back, while an
+          idempotency key stops a retried payment from charging twice.</p>
+
+          <div class="mode-toggle" id="mode-toggle">
+            <button class="active" data-mode="over">🛒 The Oversell Problem</button>
+            <button data-mode="saga">🔄 The Checkout Saga</button>
+          </div>
+
+          <!-- ───────────── WIDGET 1: THE OVERSELL PROBLEM ───────────── -->
+          <div class="sim-panel active" id="panel-over">
+            <p style="font-size:.82rem;color:var(--text-muted);margin:.2rem 0 .4rem;">A limited drop: only a few units in stock, but a crowd clicks
+            <strong>Buy</strong> at almost the same instant. <strong>Naive read-then-write</strong> each buyer reads the stock, sees it's &gt;&nbsp;0, and writes
+            <code>stock − 1</code> — but under contention they all read the <em>same</em> stale value and all “succeed.” <strong>Atomic reserve</strong> uses a
+            single conditional update (<code>SET stock = stock − 1 WHERE stock &gt; 0</code>), so only as many buyers as there are units can ever win.</p>
+
+            <div class="mode-toggle" id="over-mode" style="margin-bottom:.8rem;">
+              <button data-m="naive">🩹 Naive read-then-write</button>
+              <button class="active" data-m="atomic">🔒 Atomic reserve</button>
+            </div>
+
+            <div class="sim-controls">
+              <div class="range-wrap">
+                <span>Units in stock</span>
+                <input type="range" id="o-stock" min="1" max="8" value="3" />
+                <strong id="o-stock-val" style="color:#86efac;">3</strong>
+              </div>
+              <div class="range-wrap">
+                <span>Concurrent buyers</span>
+                <input type="range" id="o-buyers" min="2" max="16" value="10" />
+                <strong id="o-buyers-val" style="color:#7dd3fc;">10</strong>
+              </div>
+            </div>
+            <div class="sim-controls" id="o-contention-wrap">
+              <div class="range-wrap">
+                <span>Request overlap (race window)</span>
+                <input type="range" id="o-cont" min="0" max="100" value="80" />
+                <strong id="o-cont-val" style="color:#fca5a5;">80%</strong>
+              </div>
+            </div>
+
+            <div class="stock-meter">
+              <span>Shelf:</span>
+              <div class="stock-pips" id="o-pips"></div>
+            </div>
+
+            <div class="legend-row">
+              <span><i class="l-got"></i>got the item (legit)</span>
+              <span><i class="l-over"></i>OVERSOLD — a bug: item doesn't exist</span>
+              <span><i class="l-rej"></i>sold out (correctly rejected)</span>
+            </div>
+            <div class="buyer-strip" id="o-buyer-strip"></div>
+
+            <div class="stat-row">
+              <div class="stat-chip"><div class="sv good" id="o-stockn">3</div><div class="sl">units in stock</div></div>
+              <div class="stat-chip"><div class="sv blue" id="o-sold">0</div><div class="sl">buyers who got one</div></div>
+              <div class="stat-chip"><div class="sv bad" id="o-over">0</div><div class="sl">oversold (phantom)</div></div>
+              <div class="stat-chip"><div class="sv" id="o-rej">0</div><div class="sl">correctly rejected</div></div>
+            </div>
+
+            <div class="sim-controls">
+              <button class="btn btn-primary btn-sm" id="o-run">▶ Send the crowd</button>
+              <button class="btn btn-outline btn-sm" id="o-reset">↺ Reset</button>
+            </div>
+            <div class="q-status info" id="o-status">Keep “Atomic reserve” on and send the crowd — only as many win as there are units. Then switch to “Naive read-then-write,” raise the overlap, and watch the last unit get sold several times over.</div>
+          </div>
+
+          <!-- ───────────── WIDGET 2: THE CHECKOUT SAGA ───────────── -->
+          <div class="sim-panel" id="panel-saga">
+            <p style="font-size:.82rem;color:var(--text-muted);margin:.2rem 0 .4rem;">Checkout is four local steps across three services. Pick where things go
+            wrong, then press <strong>Run checkout</strong>. On a failure the saga runs the <strong>compensations in reverse</strong> (refund, then release the
+            reservation) so you're never left with money taken and no order. The last scenario — a <em>lost payment acknowledgement</em> — is where the
+            <strong>idempotency key</strong> earns its keep.</p>
+
+            <div class="code-label">Pick a scenario</div>
+            <div class="scenario-pick" id="saga-scenarios">
+              <button class="scenario-pill active" data-sc="happy">✅ Everything works</button>
+              <button class="scenario-pill" data-sc="decline">💳 Card declined</button>
+              <button class="scenario-pill" data-sc="crash">💥 Order service crashes after charge</button>
+              <button class="scenario-pill" data-sc="lostack">📡 Lost payment ack (retry)</button>
+            </div>
+
+            <div class="sim-controls">
+              <span class="toggle-pill on" id="s-idem" data-on="1">🔑 Idempotency key: ON</span>
+              <span style="font-size:.74rem;color:var(--text-muted);">(only matters for the “lost ack” scenario)</span>
+            </div>
+
+            <div class="saga-track" id="saga-track"></div>
+
+            <div class="stat-row">
+              <div class="stat-chip"><div class="sv" id="s-reserve">—</div><div class="sl">inventory</div></div>
+              <div class="stat-chip"><div class="sv" id="s-charge">—</div><div class="sl">payment</div></div>
+              <div class="stat-chip"><div class="sv" id="s-order">—</div><div class="sl">order</div></div>
+              <div class="stat-chip"><div class="sv" id="s-charged">$0</div><div class="sl">net charged</div></div>
+            </div>
+
+            <div class="sim-controls">
+              <button class="btn btn-primary btn-sm" id="s-run">▶ Run checkout</button>
+              <button class="btn btn-outline btn-sm" id="s-reset">↺ Reset</button>
+            </div>
+            <div class="q-status info" id="s-status">Run the happy path first. Then try “Lost payment ack” with the key ON and OFF — ON charges $49 once; OFF charges it twice.</div>
+          </div>
+        </div>
+      </section>
+
+      <section id="why">
+        <h2>Why This Problem Exists</h2>
+        <p>Selling <em>one</em> thing online is a weekend project. An e-commerce <em>platform</em> is hard because it sits on a fault line: one half of it is a
+        <strong>read firehose</strong> that must be huge, cheap and fast, and the other half is a <strong>money-and-inventory machine</strong> that must be
+        exactly correct across several independent services. Optimize the whole thing for one and you ruin the other. Four pressures pull at once:</p>
+        <div class="pillar-grid">
+          <div class="pillar-card conf"><h4>🔭 Reads outnumber writes 100:1</h4><p>For every purchase, hundreds of people browse, search and compare. Serving
+          that firehose off your transactional primary melts it on any busy day. <strong>The fix:</strong> a separate <strong>read path</strong> — CDN for images
+          and pages (Day&nbsp;4), caches (Day&nbsp;6–7), read replicas, and a <strong>search index</strong> (Day&nbsp;44) — that's allowed to be a little
+          stale.</p></div>
+          <div class="pillar-card amber"><h4>🧮 You must never oversell</h4><p>Two shoppers, one last unit, the same millisecond. A <em>read-then-write</em>
+          decrement lets both win — you sold a thing that doesn't exist, and now someone's order can't be fulfilled. <strong>The fix:</strong> an
+          <strong>atomic reservation</strong> — a conditional decrement (Day&nbsp;9 isolation, or a Redis counter) so the last unit can be claimed exactly
+          once.</p></div>
+          <div class="pillar-card avail"><h4>💳 You must never double-charge</h4><p>Networks drop responses; customers (and retry logic) click Buy again. Charge
+          twice and you have an angry customer and a chargeback. <strong>The fix:</strong> an <strong>idempotency key</strong> on every payment call (the exact
+          trick from Day&nbsp;50) so a repeat is recognized and ignored.</p></div>
+          <div class="pillar-card integ"><h4>🧩 One checkout, three services</h4><p>Checkout must update inventory, payment <em>and</em> orders — which live in
+          separate services with separate databases. You <em>cannot</em> wrap them in one ACID transaction (Day&nbsp;33 shows why 2PC is fragile at scale).
+          <strong>The fix:</strong> a <strong>saga</strong> (Day&nbsp;34) — local commits plus compensating undos.</p></div>
+        </div>
+        <p>Notice the throughline: <em>the split between browse and buy</em> is what makes everything else possible. Only because browsing is a separate,
+        cache-served path can the money path afford to be slow, careful and strongly consistent on a handful of rows. And only because you've accepted you
+        <em>can't</em> have one big transaction across services do the saga, the reservation and the idempotency key become necessary rather than optional. The
+        split isn't an optimization; it's the fault line the whole design is built along.</p>
+      </section>
+
+      <section id="design">
+        <h2>The Design, Step by Step</h2>
+        <p>The platform is a handful of focused services behind an <strong>API gateway</strong> (Day&nbsp;27): a <strong>catalog</strong> service (products,
+        prices, descriptions), a <strong>search</strong> service (an inverted index), a <strong>cart</strong> service (a fast per-user session store), a
+        <strong>checkout orchestrator</strong> (runs the saga), and three it coordinates — <strong>inventory</strong>, <strong>payment</strong> and
+        <strong>order</strong> — with an <strong>event bus</strong> (Days&nbsp;18–19) tying the aftermath together. Here is a product view all the way to a
+        shipped box.</p>
+
+        <div class="flow-box">
+          <div class="flow-step"><span class="n">1</span><div><strong>Browse the catalog (the cheap path).</strong> A shopper opens a product page. Images and
+          mostly-static page fragments come from the <strong>CDN</strong>; product data comes from a <strong>cache</strong> in front of catalog <strong>read
+          replicas</strong>. Nothing here touches the primary write DB, and it's fine if the data is seconds stale.</div></div>
+          <div class="flow-step"><span class="n">2</span><div><strong>Search &amp; filter.</strong> “Running shoes under $100, size 10” goes to the
+          <strong>search service</strong> — an inverted index (Day&nbsp;44; Elasticsearch on Day&nbsp;55) kept in sync from catalog changes via events. Search is
+          its own read-optimized store, not a <code>LIKE '%…%'</code> on the product table.</div></div>
+          <div class="flow-step"><span class="n">3</span><div><strong>Add to cart.</strong> The item lands in the <strong>cart service</strong> — a fast,
+          per-user store (often Redis, Day&nbsp;7) keyed by user/session. A cart is <em>soft state</em>: adding to it reserves <em>nothing</em>; price and
+          availability are re-checked at checkout, not pinned.</div></div>
+          <div class="flow-step"><span class="n">4</span><div><strong>Checkout begins — reserve inventory first.</strong> The <strong>checkout
+          orchestrator</strong> asks the <strong>inventory service</strong> to <strong>reserve</strong> each line item with an <strong>atomic conditional
+          decrement</strong> and a short <strong>TTL hold</strong>. If any item can't be reserved, stop here — nothing has been charged.</div></div>
+          <div class="flow-step"><span class="n">5</span><div><strong>Charge the payment (exactly once).</strong> With stock held, the orchestrator calls the
+          <strong>payment service</strong>, which calls the external processor carrying an <strong>idempotency key</strong>. A retried call with the same key
+          returns the original result instead of charging again. This happens <em>outside</em> any inventory lock — a slow processor can't jam the shelf.</div></div>
+          <div class="flow-step"><span class="n">6</span><div><strong>Create the order &amp; commit the reservation.</strong> On a successful charge the
+          <strong>order service</strong> writes the order row and the reservation is <strong>converted to a committed decrement</strong> (the TTL hold becomes
+          permanent). The order is now real.</div></div>
+          <div class="flow-step"><span class="n">7</span><div><strong>Emit <code>order.placed</code> — the aftermath goes async.</strong> One event fans out to the
+          <strong>notification system</strong> (Day&nbsp;50: “order confirmed”), the <strong>warehouse / fulfillment</strong> pipeline, analytics and the
+          invoice service. The shopper got a fast confirmation; the slow work happens behind the event bus.</div></div>
+          <div class="flow-step"><span class="n">↩</span><div><strong>If any step fails, compensate in reverse.</strong> Card declined at step 5 → release the
+          reservation (step 4's undo). Crash at step 6 after charging → <strong>refund</strong> the payment, then release the reservation. The saga never leaves
+          you with money taken and no order, or stock gone and no sale.</div></div>
+        </div>
+
+        <div class="rule-box">
+          The shape to remember: <code>browse: CDN → cache → read replicas / search index</code> (stale-OK) &nbsp;‖&nbsp; <code>buy: reserve stock (atomic) →
+          charge (idempotent) → create order → emit order.placed</code>, <strong>each buy step with a compensating undo (release / refund)</strong>. Two paths,
+          one store: the left is built for <em>scale</em>, the right for <em>correctness</em>.
+        </div>
+
+        <div class="diagram-box">
+          <svg id="arch-diagram" width="880" height="560" viewBox="0 0 880 560"></svg>
+          <div class="diagram-caption">The architecture: a read path (CDN, cache, read replicas, search index) scales browsing, while the buy path runs a checkout saga across inventory, payment and order services, with an event bus carrying the aftermath to notifications and fulfillment.</div>
+        </div>
+      </section>
+
+      <section id="core">
+        <h2>The Heart: Browse vs Buy</h2>
+        <p>Everything above is one decision applied twice: <strong>treat reads and writes as two different systems with two different goals.</strong> The browse
+        path optimizes for <em>scale and availability</em> and trades away freshness; the buy path optimizes for <em>correctness</em> and trades away raw
+        throughput (it only has to keep up with actual purchases, which are far fewer than views). Put them side by side:</p>
+        <table class="algo-table">
+          <tr><th></th><th>Browse path (catalog &amp; search)</th><th>Buy path (cart → checkout → order)</th></tr>
+          <tr><td><strong>Traffic shape</strong></td><td>Huge, read-heavy, bursty (flash sales).</td><td>Smaller, write-heavy, correctness-critical.</td></tr>
+          <tr><td><strong>Consistency</strong></td><td><strong>Eventual</strong> — a few seconds stale is fine.</td><td><strong>Strong</strong> on the rows that
+          matter (stock, payment, order).</td></tr>
+          <tr><td><strong>Where it lives</strong></td><td>CDN, cache, read replicas, search index.</td><td>Primary DBs behind inventory / payment / order
+          services.</td></tr>
+          <tr><td><strong>Scaling move</strong></td><td>Add cache/CDN/replicas — reads scale out cheaply.</td><td>Reserve atomically, charge idempotently,
+          orchestrate with a saga.</td></tr>
+          <tr><td><strong>If it's briefly wrong</strong></td><td>A stale price/stock badge — annoying, recoverable.</td><td>Oversell or double-charge — a refund,
+          a chargeback, lost trust.</td></tr>
+        </table>
+        <h3>Why the cart reserves nothing</h3>
+        <p>A tempting beginner move is to reserve stock the moment something is added to the cart. Don't. Carts are abandoned constantly; pinning inventory to
+        them would make popular items permanently “sold out” to everyone who hasn't abandoned a cart yet. The cart is <strong>soft state</strong> — a wish list
+        with prices re-validated at checkout. <strong>Reservation happens at checkout, for seconds, with a TTL</strong>, so a buyer who starts and then wanders
+        off automatically frees the unit. This is the same “hold briefly, expire automatically” instinct behind seat-booking systems.</p>
+        <div class="rule-box">
+          The split in one line: <strong>browsing is cheap, cached and eventually consistent; buying is sacred, orchestrated and strongly consistent on a few
+          rows.</strong> A cart reserves nothing — reservation is a short, TTL'd hold taken <em>at checkout</em>, so abandoned carts can't lock up your
+          inventory.
+        </div>
+      </section>
+
+      <section id="inventory">
+        <h2>Inventory, Idempotency &amp; the Saga</h2>
+        <p>The whole correctness of a store lives in three mechanisms on the buy path. Each fixes a specific, famous way online stores break.</p>
+        <h3>No oversell → atomic reservation, never read-then-write</h3>
+        <p>The classic bug is a <strong>race condition</strong>: two requests both read <code>stock = 1</code>, both compute <code>1 − 1 = 0</code>, both write
+        <code>0</code>, and you've sold the last unit twice. The read and the write weren't <em>atomic</em>. The fix is to make the check-and-decrement a single
+        indivisible operation: a conditional update <code>UPDATE inventory SET stock = stock − 1 WHERE sku = ? AND stock &gt; 0</code> (which the database
+        serializes — it fails for the loser), or an atomic counter in Redis (<code>DECR</code> guarded by a check). Only as many requests as there are units can
+        ever succeed. For high-contention drops you also add a short <strong>TTL hold</strong> so the unit is reserved during checkout and auto-released if the
+        buyer vanishes. Try the Oversell widget above with “Naive” and high overlap to watch the phantom sales pile up.</p>
+        <h3>No double-charge → idempotency keys</h3>
+        <p>The payment call crosses an unreliable network to a third party. Timeouts and dropped acknowledgements are normal, so <em>retries are unavoidable</em>
+        — and a naive retry charges the card again. The fix is identical to Day&nbsp;50's delivery guarantee: every payment request carries an
+        <strong>idempotency key</strong> (derived from the order + attempt). The processor records which keys it has already charged and, on a repeat, returns
+        the <em>original</em> result instead of charging twice. Retries become safe.</p>
+        <h3>No distributed ACID → a saga with compensations</h3>
+        <p>Checkout touches three services, so there's no single database transaction to <code>COMMIT</code> or <code>ROLLBACK</code>. Two-phase commit
+        (Day&nbsp;33) could in theory coordinate them, but it blocks and falls over under load. The practical answer is the <strong>saga</strong>
+        (Day&nbsp;34): run the steps as a sequence of <em>local</em> transactions — <code>reserve</code>, <code>charge</code>, <code>createOrder</code> — and
+        give each one a <strong>compensating action</strong> that undoes it: <code>reserve → release</code>, <code>charge → refund</code>. If a step fails, the
+        orchestrator runs the compensations for the completed steps <em>in reverse</em>. You never get atomicity across the three services, but you get something
+        just as good for a store: <strong>no state where money is taken and no order exists, or stock is gone and no sale happened.</strong></p>
+        <div class="rule-box">
+          Three guarantees, three mechanisms: <strong>no oversell</strong> = atomic conditional decrement (+ TTL hold); <strong>no double-charge</strong> = an
+          idempotency key on every payment call; <strong>no half-finished checkout</strong> = a saga whose every forward step has a compensating undo
+          (reserve↔release, charge↔refund). Run the Saga widget's “lost ack” scenario with the key off to see a double charge appear.
+        </div>
+
+        <div class="diagram-box">
+          <svg id="saga-diagram" width="880" height="380" viewBox="0 0 880 380"></svg>
+          <div class="diagram-caption">The checkout saga: reserve stock (atomic), charge payment (idempotent key), create the order, emit order.placed — and if any step fails, run the compensations in reverse (refund, then release) so nothing is left half-done.</div>
+        </div>
+      </section>
+
+      <section id="scale">
+        <h2>Scaling Catalog &amp; Checkout</h2>
+        <p>Always <strong>estimate first</strong> (Day&nbsp;30). Say 50&nbsp;million daily shoppers, each viewing ~20 pages — that's a billion catalog reads a
+        day, tens of thousands per second, with flash-sale peaks many times higher. But only a small fraction buy, so writes are maybe a few thousand orders per
+        second at peak. The numbers themselves tell you to scale the two paths completely differently.</p>
+        <h3>Scaling the browse path</h3>
+        <p>Reads scale <em>outward</em> and cheaply: push product images and page fragments to the <strong>CDN</strong> (Day&nbsp;4); cache hot product and
+        category data in <strong>Redis</strong> (Days&nbsp;6–7) with short TTLs; serve the rest from <strong>read replicas</strong>; and keep search in a
+        dedicated <strong>inverted index</strong> so queries never scan the product table. A flash sale is then mostly a <em>cache and CDN</em> event — your
+        write database barely notices.</p>
+        <h3>Scaling the buy path &amp; the hot-SKU problem</h3>
+        <p>Checkout is write-heavy and correctness-bound, so you scale it by <strong>sharding</strong> (Day&nbsp;13) — partition orders and inventory by SKU or
+        by user. The nasty case is a single <strong>hot SKU</strong> in a limited drop (one PlayStation, a million buyers): every reservation hammers one row,
+        serializing behind one lock. Mature systems soften this by putting that counter in an in-memory store (Redis) that handles atomic decrements fast, or by
+        <strong>partitioning the stock itself</strong> into buckets (give each of 10 shards 100 of the 1,000 units and reserve against a random bucket), trading
+        a little “sold out on your shard while another has stock” imprecision for massive throughput.</p>
+        <h3>The read-your-writes gotcha</h3>
+        <p>Eventual consistency on the browse path has one sharp edge: right after a user <em>buys</em>, they expect to see the order in “My Orders.” If that page
+        reads a lagging replica, the order “isn't there yet” and they panic. The fix is <strong>read-your-own-writes</strong>: route a user's reads to the
+        primary (or a cache you just wrote) for a short window after they write. Stale is fine for <em>other people's</em> data, never for the thing the user
+        just did.</p>
+        <div class="rule-box">
+          Scaling split: the <strong>browse path</strong> scales out with CDN + cache + read replicas + a search index and tolerates staleness; the <strong>buy
+          path</strong> scales by sharding orders/inventory and taming <strong>hot SKUs</strong> with in-memory atomic counters or partitioned stock — and you
+          always give a user <strong>read-your-own-writes</strong> for the thing they just did.
+        </div>
+      </section>
+
+      <section id="tradeoffs">
+        <h2>The Hard Parts</h2>
+        <div class="pillar-grid">
+          <div class="pillar-card amber"><h4>🧮 Oversell vs availability</h4><p>Strictly never overselling means serializing on the stock row, which throttles a
+          hot drop. Partitioning stock into buckets restores throughput but can report “sold out” while another bucket still has units. Most stores pick
+          <em>slight</em> under-selling over <em>any</em> overselling — a disappointed customer beats a cancelled order.</p></div>
+          <div class="pillar-card conf"><h4>⏱️ Freshness vs scale</h4><p>Caching stock badges makes browsing cheap but means a product can show “in stock” for a
+          few seconds after it sells out. That's fine on the <em>listing</em>; the real check happens at <em>reservation</em>. Caching the price is riskier — you
+          must honor the price shown at checkout, so prices get shorter TTLs and careful invalidation.</p></div>
+          <div class="pillar-card integ"><h4>🔄 Saga complexity &amp; partial failure</h4><p>Compensations aren't free: a refund isn't a perfect inverse of a
+          charge (fees, timing, the customer saw a pending charge). Sagas must be <strong>idempotent and retryable</strong> at every step, and some failures need
+          a human (dead-letter, Day&nbsp;50). You trade the simplicity of one transaction for resilience across services.</p></div>
+          <div class="pillar-card avail"><h4>🛒 Cart &amp; price integrity</h4><p>Prices change, coupons expire, items go out of stock between “add to cart” and
+          “pay.” You must re-validate <em>everything</em> at checkout and decide the policy: honor the old price? show a diff? This is as much product and legal
+          as engineering — and a common source of fraud if done loosely.</p></div>
+        </div>
+        <p>There's also the <strong>fraud &amp; abuse</strong> dimension that a pure architecture diagram hides: bots that reserve stock to deny it to others,
+        carding attacks that test stolen cards through your checkout, and coupon abuse. Real stores wrap the buy path in <strong>rate limiting</strong>
+        (Day&nbsp;24), bot detection, and a risk-scoring step before the charge — the checkout saga usually has a quiet fifth participant, a fraud service, that
+        can veto the order before any money moves.</p>
+      </section>
+
+      <section id="palace">
+        <h2>Memory Palace</h2>
+        <p>Leave Day&nbsp;50's <strong>mega post office</strong> — where a drop slot and separate belts delivered messages without losing or duplicating them —
+        and walk into the <strong>grand department store</strong> it serves. Out front, thousands press against the <strong>display windows</strong>: cheap
+        copies, reprinted everywhere, a few seconds out of date and nobody minds (catalog + CDN + cache + read replicas, eventually consistent). You grab a
+        <strong>flimsy cart</strong> that a clerk will quietly empty if you abandon it (soft-state session cart, no reservation). At the <strong>checkout
+        counter</strong>, the <strong>floor manager</strong> runs the sacred ritual in strict order: radio the <strong>stockroom</strong> to move your unit onto a
+        named <strong>reserved shelf</strong> so no one else can grab it (atomic reservation, no oversell); send you to the <strong>payment desk</strong> that
+        stamps your receipt with a <strong>unique number</strong> so a double-tap doesn't double-charge (idempotency key); then write the <strong>order into the
+        ledger</strong> and ring the <strong>loading dock</strong> (emit <code>order.placed</code> → notifications + fulfillment). And she can <strong>undo any
+        step</strong>: card declined → put the item back; crash after paying → refund, then put it back (saga compensations). Two worlds under one roof — a free
+        crowd out front, a careful ritual at the counter.</p>
+        <p>Signpost ahead — <strong>Day&nbsp;52: Cassandra Deep Dive</strong>: we've now assembled a store on top of relational transactions and caches. Next we
+        open the hood on the kind of <em>wide-column, always-writable</em> database that powers the biggest catalogs, carts and order histories — and we'll see
+        exactly which half of today's store it belongs to, and why.</p>
+      </section>
+
+      <section id="graph">
+        <h2>Connection Graph</h2>
+        <div class="graph-row">
+          <span class="graph-node dim">Design: Notification System (Day 50)</span><span class="graph-arrow">→</span>
+          <span class="graph-node">Design: E-commerce Platform (today)</span><span class="graph-arrow">→</span>
+          <span class="graph-node dim">Cassandra Deep Dive (Day 52)</span>
+        </div>
+        <div class="graph-row" style="margin-top:.5rem;">
+          <span class="graph-node">Today builds on…</span><span class="graph-arrow">→</span>
+          <span class="graph-node dim">CDN (Day 4)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Caching (Days 6–7)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">ACID / Isolation (Day 9)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Sharding (Day 13)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Message Queues (Days 18–19)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Rate Limiting (Day 24)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">API Gateway (Day 27)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">2PC (Day 33)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Saga (Day 34)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Type-Ahead Search (Day 44)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Notifications / Idempotency (Day 50)</span>
+        </div>
+        <p>Today is the seventh <strong>Classic System Design</strong> of Week&nbsp;7, and it's the one that <em>composes the whole course so far</em>. Its browse
+        path is pure Phase-1 reading: <strong>CDN (Day&nbsp;4)</strong>, <strong>caching (Days&nbsp;6–7)</strong>, read replicas, and a
+        <strong>search index (Day&nbsp;44)</strong>, all living with the <strong>eventual consistency</strong> you first met around <strong>CAP
+        (Day&nbsp;10)</strong>. Its buy path is where the hard theory finally pays off: no-oversell leans on <strong>transaction isolation (Day&nbsp;9)</strong>,
+        the checkout is a textbook <strong>saga (Day&nbsp;34)</strong> precisely <em>because</em> <strong>2PC (Day&nbsp;33)</strong> doesn't scale, exactly-once
+        payment reuses the <strong>idempotency key (Day&nbsp;50)</strong>, and the aftermath rides the <strong>event bus (Days&nbsp;18–19)</strong> straight into
+        yesterday's <strong>notification system</strong>. It's all sharded (<strong>Day&nbsp;13</strong>), gated by an <strong>API gateway
+        (Day&nbsp;27)</strong>, and protected by <strong>rate limiting (Day&nbsp;24)</strong>. Next, <strong>Day&nbsp;52</strong> cracks open Cassandra, the kind
+        of store that backs a catalog and order history at planet scale.</p>
+      </section>
+
+      <section id="mistakes">
+        <h2>Common Mistakes &amp; Misconceptions</h2>
+        <table class="algo-table">
+          <tr><th>The misconception</th><th>The reality</th></tr>
+          <tr><td>"One service, one database — serve browsing and buying the same way."</td><td>Reads outnumber writes ~100:1. Split a cheap, cached
+          <strong>browse path</strong> from a careful, consistent <strong>buy path</strong>, or the flash-sale read firehose melts your write DB.</td></tr>
+          <tr><td>"Decrement stock with read-then-write."</td><td>Two requests read the same value and both write — you <strong>oversell</strong>. Use an
+          <strong>atomic conditional decrement</strong> (or a Redis counter) so the last unit is claimed exactly once.</td></tr>
+          <tr><td>"Reserve inventory when the item is added to the cart."</td><td>Abandoned carts would lock up all your stock. Carts are <strong>soft
+          state</strong>; reserve only at <strong>checkout</strong>, briefly, with a <strong>TTL</strong> that auto-releases.</td></tr>
+          <tr><td>"Wrap inventory + payment + order in one transaction."</td><td>They're separate services — there's no shared transaction, and 2PC blocks under
+          load. Use a <strong>saga</strong>: local commits plus compensating undos.</td></tr>
+          <tr><td>"Retrying a payment is fine."</td><td>Only with an <strong>idempotency key</strong>. Without one, a retry after a lost ack
+          <strong>double-charges</strong> the customer.</td></tr>
+          <tr><td>"Hold the inventory lock while calling the payment API."</td><td>A slow processor then jams every purchase behind one row lock. Reserve
+          <em>first</em>, then charge <strong>outside</strong> the lock.</td></tr>
+          <tr><td>"Eventual consistency everywhere, including My Orders."</td><td>A user must see the order they <em>just</em> placed. Give them
+          <strong>read-your-own-writes</strong> right after a purchase; staleness is only acceptable for other people's data.</td></tr>
+          <tr><td>"Search with <code>SELECT … WHERE name LIKE '%x%'</code> on the products table."</td><td>That can't scale or rank. Search belongs in a dedicated
+          <strong>inverted index</strong> (Day&nbsp;44 / Elasticsearch) kept in sync via events.</td></tr>
+        </table>
+      </section>
+
+      <section id="recall">
+        <h2>Active Recall</h2>
+        <div class="recall-box">
+          <div class="recall-q recall-toggle">❓ You're designing an e-commerce platform. (1) A flash sale sends two million people to one product page — how do
+          you keep your write database from melting? (2) Two shoppers click Buy on the last unit at the same instant — what exactly goes wrong with a naive
+          decrement, and what's the fix? (3) Checkout must update inventory, payment and orders, which live in three services — why can't you use one transaction,
+          and what do you do instead? (click to reveal)</div>
+          <div class="recall-answer"><strong>(1) The read firehose.</strong> Browsing is ~100× your purchases and almost all reads. Serve the
+          <strong>browse path</strong> from a <strong>CDN</strong> (images/pages), a <strong>cache</strong> (hot products), and <strong>read replicas</strong>,
+          with search in its own index — all eventually consistent. The flash sale then hits caches and the edge, not your primary write DB, which only handles
+          the far smaller stream of actual checkouts.
+          <br><br><strong>(2) Oversell via a race.</strong> Both requests read <code>stock = 1</code>, both compute <code>0</code>, both write <code>0</code> —
+          the read and write weren't atomic, so you sold the last unit twice. The fix is an <strong>atomic conditional decrement</strong>
+          (<code>UPDATE … SET stock = stock − 1 WHERE stock &gt; 0</code>, or a Redis <code>DECR</code> with a guard): the database serializes it, so exactly one
+          wins and the other is rejected. Add a short <strong>TTL hold</strong> so the reservation auto-releases if the buyer abandons checkout.
+          <br><br><strong>(3) No shared transaction → a saga.</strong> Three services means three databases and no single <code>COMMIT</code>; 2PC
+          (Day&nbsp;33) could coordinate them but blocks and is fragile at scale. So you run a <strong>saga</strong> (Day&nbsp;34): <code>reserve → charge →
+          createOrder</code> as local commits, each with a <strong>compensating undo</strong> (<code>release</code>, <code>refund</code>). A failure runs the
+          compensations in reverse, so you're never left with money taken and no order. The payment step carries an <strong>idempotency key</strong> so retries
+          don't double-charge.</div>
+        </div>
+      </section>
+
+      <section id="realworld">
+        <h2>Real-World Engineering</h2>
+        <div class="realworld-grid">
+          <div class="realworld-card"><div class="rw-company">🛍️ Amazon</div><p>The canonical split: the product catalog and search are served from massively
+          cached, read-optimized stores and the CDN, while ordering, inventory and payments run as separate services stitched by events. Amazon's own
+          <strong>DynamoDB</strong> grew out of the shopping-cart problem — an always-writable store where availability beats strict consistency for the browse
+          side.</p></div>
+          <div class="realworld-card"><div class="rw-company">🎟️ Ticketmaster / seat booking</div><p>The extreme <strong>hot-SKU reservation</strong> problem:
+          thousands fighting over the same seats. They lean hard on <strong>short TTL holds</strong> ("your seats are reserved for 10 minutes"), atomic
+          reservation, and queue-based admission to a sale — exactly today's reservation-before-charge pattern, dialed to eleven.</p></div>
+          <div class="realworld-card"><div class="rw-company">🛒 Shopify</div><p>Runs millions of independent stores, so it's engineered around brutal
+          <strong>flash-sale spikes</strong> ("Black Friday for everyone at once"). Heavy caching and read replicas for storefronts, sharded checkout, and
+          idempotent payment handling — a platform whose entire business is getting the browse/buy split right.</p></div>
+          <div class="realworld-card"><div class="rw-company">💳 Stripe</div><p><strong>Idempotency keys</strong> as a first-class API feature: you pass an
+          <code>Idempotency-Key</code> header and a retried charge is guaranteed not to double-charge. Stripe productized the exact mechanism the buy path needs —
+          proof that "charge exactly once" is a universal, not a niche, concern.</p></div>
+        </div>
+      </section>
+
+      <section id="flashcards">
+        <h2>Flashcards (Spaced Repetition)</h2>
+        <div class="flashcard">
+          <div class="fc-q">Q: In one sentence, what is the core instinct behind an e-commerce platform?</div>
+          <div class="fc-a">A: <strong>Split the system in two</strong> — a cheap, cached, eventually-consistent <strong>browse path</strong> (catalog, search:
+          CDN + cache + read replicas + index) built for scale, and a sacred, strongly-consistent <strong>buy path</strong> (cart → checkout → order) built for
+          correctness, where you reserve stock atomically, charge exactly once, and orchestrate the commit as a saga.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: Why do stores oversell, and how do you prevent it?</div>
+          <div class="fc-a">A: A <strong>read-then-write</strong> decrement lets two concurrent requests both read the last unit and both write "0" — the last
+          item is sold twice. Prevent it with an <strong>atomic conditional decrement</strong> (<code>SET stock = stock − 1 WHERE stock &gt; 0</code>, or a guarded
+          Redis <code>DECR</code>) so exactly one request can win, plus a short <strong>TTL hold</strong> during checkout.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: Why can't checkout be one database transaction, and what replaces it?</div>
+          <div class="fc-a">A: Inventory, payment and orders are <strong>separate services with separate databases</strong>, so there's no shared
+          <code>COMMIT</code>; 2PC blocks and is fragile at scale. Replace it with a <strong>saga</strong>: local commits (<code>reserve</code>,
+          <code>charge</code>, <code>createOrder</code>) each with a <strong>compensating undo</strong> (<code>release</code>, <code>refund</code>), run in reverse
+          on failure.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: Why does the cart reserve no inventory?</div>
+          <div class="fc-a">A: Carts are <strong>soft state</strong> and abandoned constantly; reserving on "add to cart" would make popular items permanently
+          "sold out." Reservation happens only <strong>at checkout</strong>, briefly, with a <strong>TTL</strong> that auto-releases if the buyer walks away.
+          Prices and availability are re-validated at checkout, not pinned when added.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: You bought something; "My Orders" reads a lagging replica and the order isn't there. What's the fix?</div>
+          <div class="fc-a">A: <strong>Read-your-own-writes.</strong> For a short window after a user writes, route <em>their</em> reads to the primary (or a
+          just-written cache) so they always see the thing they just did. Eventual consistency is acceptable only for <em>other people's</em> data, never for the
+          action the current user just took.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+      </section>
+
+      <section id="practice">
+        <h2>Memory Test — Answer Without Looking Up</h2>
+        <ul class="memtest-list">
+          <li>What is the one instinct the whole design rests on, and what are the two paths it creates?</li>
+          <li>Walk a request from product page to shipped box. Where does caching live, and where does the saga begin?</li>
+          <li>Explain the oversell race precisely, then give the exact fix (and why read-then-write is the bug).</li>
+          <li>Why does the cart reserve nothing, and when/for how long does reservation actually happen?</li>
+          <li>Why can't checkout be a single transaction? Name the three saga steps and each one's compensation.</li>
+          <li>Where exactly does the idempotency key go, and which failure does it defend against?</li>
+          <li>How do you scale a hot SKU in a limited drop, and what correctness do you trade for throughput?</li>
+          <li>What is read-your-own-writes, and which page in a store makes it mandatory?</li>
+        </ul>
+      </section>
+
+      <section id="takeaway">
+        <div class="takeaway-box">
+          If you only remember one thing: <strong>an e-commerce platform is two systems under one roof — browsing is cheap, buying is sacred.</strong> The
+          <strong>browse path</strong> (catalog + search) is read-heavy by hundreds to one, so you serve it from <strong>CDNs, caches, read replicas and a search
+          index</strong> and let it be a few seconds stale — that's what survives a flash sale. The <strong>buy path</strong> (cart → checkout → order) must be
+          exactly correct, so it stands on three mechanisms: <strong>reserve stock atomically</strong> (a conditional decrement with a TTL hold, never
+          read-then-write) so you never oversell; <strong>charge exactly once</strong> with an <strong>idempotency key</strong> so you never double-charge; and
+          because checkout spans three services with no shared transaction, run it as a <strong>saga</strong> — local commits each with a <strong>compensating
+          undo</strong> (reserve↔release, charge↔refund), driven by events that carry the aftermath into Day&nbsp;50's notification system. The cart reserves
+          nothing; reservation is a brief, TTL'd hold at checkout. Give users <strong>read-your-own-writes</strong> for what they just did. Let the crowd browse
+          cheap copies out front; run the sacred ritual carefully at the counter. Next, <strong>Day 52 — Cassandra Deep Dive</strong>: the always-writable,
+          wide-column store that backs catalogs and order histories at planet scale.
+        </div>
+      </section>
+
+      <div class="page-nav">
+        <a href="day-50.html">← Day 50: Design a Notification System</a>
+        <a href="day-52.html" class="coming-soon-link">Day 52: Cassandra Deep Dive →</a>
+      </div>
+
+    </main>
+  </div>
+</div>
+
+<footer class="footer">
+  <div class="container footer-inner">
+    <span>System Design Mastery &copy; 2026</span>
+    <span>Day 51 of 90 — Design an E-commerce Platform</span>
+    <a href="../index.html">← Back to Course</a>
+  </div>
+</footer>
+
+<!-- Roughjs for Excalidraw-style diagrams -->
+<script src="https://unpkg.com/roughjs@4.6.6/bundled/rough.js"></script>
+<script src="../assets/progress.js"></script>
+<script src="../assets/lesson-interactive.js"></script>
+<script>
+(function(){
+  // ══════════════════════════════════════════════════════════════════════
+  //  INTERACTIVE DEMOS — an oversell race simulator and a checkout-saga
+  //  player. Both genuinely compute.
+  // ══════════════════════════════════════════════════════════════════════
+
+  // ── top-level mode toggle (which widget) ─────────────────────────────
+  Array.prototype.forEach.call(document.querySelectorAll('#mode-toggle button'), function(btn){
+    btn.addEventListener('click', function(){
+      var mode = btn.getAttribute('data-mode');
+      Array.prototype.forEach.call(document.querySelectorAll('#mode-toggle button'), function(b){
+        b.classList.toggle('active', b === btn);
+      });
+      document.getElementById('panel-over').classList.toggle('active', mode === 'over');
+      document.getElementById('panel-saga').classList.toggle('active', mode === 'saga');
+    });
+  });
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  WIDGET 1 — THE OVERSELL PROBLEM
+  //  A crowd of concurrent buyers races for limited stock.
+  //  atomic : exactly min(buyers, stock) win — no oversell.
+  //  naive  : under contention, buyers read a stale stock value and all
+  //           "succeed", so the last unit gets sold multiple times.
+  //           sold = min(buyers, stock + round(contention * (buyers-stock)))
+  // ══════════════════════════════════════════════════════════════════════
+  var oMode = 'atomic';
+  var stockSl = document.getElementById('o-stock');
+  var buyersSl = document.getElementById('o-buyers');
+  var contSl = document.getElementById('o-cont');
+
+  function syncOverLabels(){
+    document.getElementById('o-stock-val').textContent = stockSl.value;
+    document.getElementById('o-buyers-val').textContent = buyersSl.value;
+    document.getElementById('o-cont-val').textContent = contSl.value + '%';
+    document.getElementById('o-stockn').textContent = stockSl.value;
+    renderPips(+stockSl.value, +stockSl.value, 0);
+  }
+  stockSl.addEventListener('input', function(){ syncOverLabels(); });
+  buyersSl.addEventListener('input', function(){ document.getElementById('o-buyers-val').textContent = buyersSl.value; });
+  contSl.addEventListener('input', function(){ document.getElementById('o-cont-val').textContent = contSl.value + '%'; });
+
+  Array.prototype.forEach.call(document.querySelectorAll('#over-mode button'), function(btn){
+    btn.addEventListener('click', function(){
+      oMode = btn.getAttribute('data-m');
+      Array.prototype.forEach.call(document.querySelectorAll('#over-mode button'), function(b){
+        b.classList.toggle('active', b === btn);
+      });
+      // contention slider only matters for the naive mode
+      document.getElementById('o-contention-wrap').style.opacity = (oMode === 'naive') ? '1' : '.4';
+    });
+  });
+
+  function renderPips(total, available, oversold){
+    var pips = '';
+    for (var i=0;i<total;i++){
+      pips += '<div class="stock-pip '+(i<available?'':'gone')+'"></div>';
+    }
+    for (var j=0;j<oversold;j++){ pips += '<div class="stock-pip over"></div>'; }
+    document.getElementById('o-pips').innerHTML = pips;
+  }
+
+  function runOversell(){
+    var stock = +stockSl.value, buyers = +buyersSl.value, cont = (+contSl.value)/100;
+    var sold;
+    if (oMode === 'atomic'){
+      sold = Math.min(buyers, stock);
+    } else {
+      // naive: contention lets extra buyers slip past the stale read
+      var extra = Math.max(0, buyers - stock);
+      sold = Math.min(buyers, stock + Math.round(cont * extra));
+    }
+    var legit = Math.min(sold, stock);
+    var oversold = Math.max(0, sold - stock);
+    var rejected = buyers - sold;
+
+    // render buyer boxes
+    var boxes = [];
+    for (var i=0;i<buyers;i++){
+      if (i < legit)       boxes.push({cls:'got',  main:'🛒 buyer '+(i+1), sub:'✓ got the item'});
+      else if (i < sold)   boxes.push({cls:'over', main:'⚠ buyer '+(i+1), sub:'OVERSOLD — phantom unit'});
+      else                 boxes.push({cls:'rej',  main:'🚫 buyer '+(i+1), sub:'sold out — rejected'});
+    }
+    document.getElementById('o-buyer-strip').innerHTML = boxes.map(function(b){
+      return '<div class="buyer-box '+b.cls+'"><span class="bb-main">'+b.main+'</span><span class="bb-sub">'+b.sub+'</span></div>';
+    }).join('');
+
+    renderPips(stock, Math.max(0, stock - legit), oversold);
+    document.getElementById('o-stockn').textContent = stock;
+    document.getElementById('o-sold').textContent = sold;
+    document.getElementById('o-over').textContent = oversold;
+    document.getElementById('o-rej').textContent = rejected;
+
+    var el = document.getElementById('o-status');
+    if (oMode === 'atomic'){
+      el.className = 'q-status ok';
+      el.innerHTML = '🔒 <strong>Atomic reserve:</strong> '+buyers+' buyers raced for '+stock+' unit'+(stock===1?'':'s')+
+        ' — exactly <strong>'+sold+'</strong> won and <strong>'+rejected+'</strong> were cleanly rejected. '+
+        '<strong>Zero oversold.</strong> One conditional decrement serializes the race, so the last unit is claimed once.';
+    } else if (oversold > 0){
+      el.className = 'q-status bad';
+      el.innerHTML = '⚠ <strong>Naive read-then-write:</strong> '+sold+' buyers "succeeded" but you only had '+stock+
+        ' — <strong>'+oversold+' phantom unit'+(oversold===1?'':'s')+' sold</strong> that don\'t exist. '+
+        'They all read the same stale stock before any write landed. Switch to Atomic reserve to fix it.';
+    } else {
+      el.className = 'q-status warn';
+      el.innerHTML = '🩹 <strong>Naive:</strong> no oversell <em>this time</em> — low overlap serialized the requests by luck. '+
+        'Raise the race window toward 100% and run again: the bug is a timing accident waiting to happen.';
+    }
+  }
+
+  document.getElementById('o-run').addEventListener('click', runOversell);
+  document.getElementById('o-reset').addEventListener('click', function(){
+    document.getElementById('o-buyer-strip').innerHTML = '';
+    ['o-sold','o-over','o-rej'].forEach(function(id){ document.getElementById(id).textContent='0'; });
+    syncOverLabels();
+    var el = document.getElementById('o-status');
+    el.className='q-status info';
+    el.innerHTML='Keep “Atomic reserve” on and send the crowd — only as many win as there are units. Then switch to “Naive read-then-write,” raise the overlap, and watch the last unit get sold several times over.';
+  });
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  WIDGET 2 — THE CHECKOUT SAGA
+  //  Steps: reserve → charge → createOrder → confirm.
+  //  Scenarios inject a failure; the saga compensates in reverse.
+  //  "lostack": the first charge succeeds but the ack is lost → retry.
+  //    idempotent ON  → provider returns original result, charged once.
+  //    idempotent OFF → retry charges again → DOUBLE CHARGE.
+  // ══════════════════════════════════════════════════════════════════════
+  var PRICE = 49;
+  var scenario = 'happy';
+  var idempotent = true;
+  var sagaTimer = null;
+
+  var STEPS = [
+    {key:'reserve', n:'STEP 1', name:'Reserve inventory', svc:'inventory', comp:'release reservation'},
+    {key:'charge',  n:'STEP 2', name:'Charge payment',    svc:'payment',   comp:'refund payment'},
+    {key:'order',   n:'STEP 3', name:'Create order',      svc:'order',     comp:'cancel order'},
+    {key:'confirm', n:'STEP 4', name:'Emit order.placed', svc:'events',    comp:'—'}
+  ];
+
+  function renderSaga(states){
+    document.getElementById('saga-track').innerHTML = STEPS.map(function(s, i){
+      var st = states[i] || {cls:'', label:'waiting'};
+      return '<div class="saga-step '+st.cls+'">' +
+             '<div class="ss-n">'+s.n+' · '+s.svc+'</div>' +
+             '<div class="ss-name">'+s.name+'</div>' +
+             '<div class="ss-state">'+st.label+'</div></div>';
+    }).join('');
+  }
+
+  function setChips(reserve, charge, order, charged){
+    var map = {reserve:'s-reserve', charge:'s-charge', order:'s-order'};
+    function paint(id, v){
+      var el = document.getElementById(id);
+      el.textContent = v.t;
+      el.className = 'sv' + (v.c ? ' '+v.c : '');
+    }
+    paint('s-reserve', reserve);
+    paint('s-charge', charge);
+    paint('s-order', order);
+    var cel = document.getElementById('s-charged');
+    cel.textContent = '$'+charged;
+    cel.className = 'sv ' + (charged > PRICE ? 'bad' : (charged === PRICE ? 'good' : ''));
+  }
+
+  function resetSaga(){
+    if (sagaTimer){ clearInterval(sagaTimer); sagaTimer = null; }
+    renderSaga([{},{},{},{}]);
+    setChips({t:'—'},{t:'—'},{t:'—'},0);
+    var el = document.getElementById('s-status');
+    el.className='q-status info';
+    el.innerHTML='Run the happy path first. Then try “Lost payment ack” with the key ON and OFF — ON charges $49 once; OFF charges it twice.';
+  }
+
+  // Build the full scripted timeline for the chosen scenario.
+  function buildTimeline(){
+    var tl = []; // each frame: {states:[4], chips:{reserve,charge,order,charged}, status:{cls,html}}
+    var S = {held:{t:'HELD', c:'blue'}, released:{t:'released', c:'warn'}, committed:{t:'committed', c:'good'}, none:{t:'—'}};
+    var C = {ok:{t:'$'+PRICE, c:'good'}, refunded:{t:'refunded', c:'warn'}, declined:{t:'declined', c:'bad'}, dbl:{t:'2× $'+PRICE, c:'bad'}, none:{t:'—'}};
+    var O = {created:{t:'created', c:'good'}, cancelled:{t:'cancelled', c:'warn'}, crashed:{t:'crashed', c:'bad'}, none:{t:'—'}};
+
+    function f(states, r, c, o, charged, scls, shtml){ tl.push({states:states, chips:{r:r,c:c,o:o,ch:charged}, status:{cls:scls, html:shtml}}); }
+    var A = function(){ return {cls:'active', label:'running…'}; };
+    var D = function(l){ return {cls:'done', label:l||'done ✓'}; };
+    var F = function(l){ return {cls:'fail', label:l||'FAILED ✗'}; };
+    var K = function(l){ return {cls:'comp', label:l}; };
+    var W = function(){ return {cls:'', label:'waiting'}; };
+
+    // Step 1 always: reserve
+    f([A(),W(),W(),W()], S.none, C.none, O.none, 0, 'info', '🔒 <strong>Reserving inventory</strong> with an atomic conditional decrement + a TTL hold…');
+    f([D('reserved ✓'),A(),W(),W()], S.held, C.none, O.none, 0, 'info', '✓ Unit <strong>reserved</strong> (held for this checkout). Now charging payment <em>outside</em> the inventory lock…');
+
+    if (scenario === 'happy'){
+      f([D('reserved ✓'),D('charged ✓'),A(),W()], S.held, C.ok, O.none, PRICE, 'info', '✓ Charged <strong>$'+PRICE+'</strong> once. Writing the order…');
+      f([D('reserved ✓'),D('charged ✓'),D('order ✓'),A()], S.committed, C.ok, O.created, PRICE, 'info', '✓ Order written and reservation <strong>committed</strong>. Emitting <code>order.placed</code>…');
+      f([D('reserved ✓'),D('charged ✓'),D('order ✓'),D('emitted ✓')], S.committed, C.ok, O.created, PRICE, 'ok', '✅ <strong>Order placed.</strong> Stock committed, charged exactly $'+PRICE+', and <code>order.placed</code> fans out to notifications + fulfillment (Day 50). Nothing half-done.');
+    }
+    else if (scenario === 'decline'){
+      f([D('reserved ✓'),F('declined ✗'),W(),W()], S.held, C.declined, O.none, 0, 'bad', '💳 <strong>Card declined.</strong> No money moved — but a unit is still held. Running the compensation…');
+      f([K('released ↩'),F('declined ✗'),W(),W()], S.released, C.declined, O.none, 0, 'warn', '↩ <strong>Compensation:</strong> reservation <strong>released</strong> back to stock. Net charged <strong>$0</strong>, no order. The saga failed <em>cleanly</em> — the shelf is whole again.');
+    }
+    else if (scenario === 'crash'){
+      f([D('reserved ✓'),D('charged ✓'),A(),W()], S.held, C.ok, O.none, PRICE, 'info', '✓ Charged <strong>$'+PRICE+'</strong>. Now writing the order…');
+      f([D('reserved ✓'),D('charged ✓'),F('crashed ✗'),W()], S.held, C.ok, O.crashed, PRICE, 'bad', '💥 <strong>Order service crashed</strong> after the charge! Money is taken but no order exists — this is the dangerous state. Compensating in <strong>reverse</strong>…');
+      f([D('reserved ✓'),K('refunded ↩'),K('cancelled ↩'),W()], S.held, C.refunded, O.cancelled, 0, 'warn', '↩ <strong>Refund</strong> issued (undo of the charge). Now releasing the reservation…');
+      f([K('released ↩'),K('refunded ↩'),K('cancelled ↩'),W()], S.released, C.refunded, O.cancelled, 0, 'warn', '↩ <strong>Compensations complete:</strong> refunded to $0 and stock released. No order, no money taken. The saga rolled the whole thing back across three services.');
+    }
+    else if (scenario === 'lostack'){
+      f([D('reserved ✓'),{cls:'active',label:'charging…'},W(),W()], S.held, {t:'pending…', c:'blue'}, O.none, 0, 'info', '📡 First charge <strong>succeeded at the processor</strong> — but the acknowledgement was <strong>lost on the network</strong>. We think it failed, so we retry…');
+      if (idempotent){
+        f([D('reserved ✓'),D('charged ✓ (deduped)'),A(),W()], S.held, C.ok, O.none, PRICE, 'info', '🔑 Retry carries the <strong>same idempotency key</strong>. The processor recognizes it, returns the <em>original</em> result, and does <strong>not</strong> charge again. Charged <strong>$'+PRICE+' once</strong>. Writing the order…');
+        f([D('reserved ✓'),D('charged ✓'),D('order ✓'),D('emitted ✓')], S.committed, C.ok, O.created, PRICE, 'ok', '✅ <strong>Order placed, charged exactly once.</strong> The idempotency key absorbed the lost-ack retry — at-least-once attempts, exactly-once effect (just like Day 50).');
+      } else {
+        f([D('reserved ✓'),{cls:'dup',label:'charged TWICE ✗'},A(),W()], S.held, C.dbl, O.none, 2*PRICE, 'bad', '⚠ <strong>No idempotency key:</strong> the retry is a brand-new charge. The customer is now charged <strong>2× $'+PRICE+' = $'+(2*PRICE)+'</strong>. The order still gets created…');
+        f([D('reserved ✓'),{cls:'dup',label:'charged TWICE ✗'},D('order ✓'),D('emitted ✓')], S.committed, C.dbl, O.created, 2*PRICE, 'bad', '❌ Order placed, but <strong>double-charged $'+(2*PRICE)+'</strong> — a chargeback and an angry customer. Turn the <strong>idempotency key ON</strong> and run again: the retry is deduped and it\'s $'+PRICE+' once.');
+      }
+    }
+    return tl;
+  }
+
+  function runSaga(){
+    resetSaga();
+    var tl = buildTimeline();
+    var i = 0;
+    function frame(){
+      if (i >= tl.length){ clearInterval(sagaTimer); sagaTimer = null; return; }
+      var fr = tl[i];
+      renderSaga(fr.states);
+      setChips(fr.chips.r, fr.chips.c, fr.chips.o, fr.chips.ch);
+      var el = document.getElementById('s-status');
+      el.className = 'q-status ' + fr.status.cls;
+      el.innerHTML = fr.status.html;
+      i++;
+    }
+    frame();
+    sagaTimer = setInterval(frame, 1150);
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('#saga-scenarios .scenario-pill'), function(btn){
+    btn.addEventListener('click', function(){
+      scenario = btn.getAttribute('data-sc');
+      Array.prototype.forEach.call(document.querySelectorAll('#saga-scenarios .scenario-pill'), function(b){
+        b.classList.toggle('active', b === btn);
+      });
+      resetSaga();
+    });
+  });
+
+  var sIdem = document.getElementById('s-idem');
+  sIdem.addEventListener('click', function(){
+    idempotent = !idempotent;
+    sIdem.classList.toggle('on', idempotent);
+    sIdem.setAttribute('data-on', idempotent ? '1' : '0');
+    sIdem.textContent = '🔑 Idempotency key: ' + (idempotent ? 'ON' : 'OFF');
+  });
+
+  document.getElementById('s-run').addEventListener('click', runSaga);
+  document.getElementById('s-reset').addEventListener('click', resetSaga);
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  roughjs (Excalidraw-style) diagrams
+  // ══════════════════════════════════════════════════════════════════════
+  var NS = 'http://www.w3.org/2000/svg';
+  function makeTxt(svg, x, y, text, color, size, weight, mono, anchor){
+    var t = document.createElementNS(NS, 'text');
+    t.setAttribute('x', x); t.setAttribute('y', y);
+    t.setAttribute('text-anchor', anchor || 'middle');
+    t.setAttribute('fill', color);
+    t.setAttribute('font-size', size);
+    if (weight) t.setAttribute('font-weight', weight);
+    t.setAttribute('font-family', mono ? "'JetBrains Mono',monospace" : "'Inter',system-ui,sans-serif");
+    t.textContent = text;
+    svg.appendChild(t);
+    return t;
+  }
+  function arrow(svg, rs, x1, y1, x2, y2, col){
+    var ang = Math.atan2(y2 - y1, x2 - x1);
+    svg.appendChild(rs.line(x1, y1, x2, y2, { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+    svg.appendChild(rs.line(x2, y2, x2 - 10*Math.cos(ang - 0.4), y2 - 10*Math.sin(ang - 0.4), { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+    svg.appendChild(rs.line(x2, y2, x2 - 10*Math.cos(ang + 0.4), y2 - 10*Math.sin(ang + 0.4), { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+  }
+
+  // ── DIAGRAM 1: the grand department store anchor ─────────────────────
+  function drawAnchorDiagram(){
+    var svg = document.getElementById('anchor-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+
+    makeTxt(svg, 440, 26, 'THE GRAND DEPARTMENT STORE', '#e2e8f0', 15, 800);
+    makeTxt(svg, 225, 48, '— browse: cheap & copied —', '#7dd3fc', 10, 700);
+    makeTxt(svg, 650, 48, '— buy: the sacred ritual —', '#fca5a5', 10, 700);
+
+    // display windows (catalog / CDN) — the crowd
+    svg.appendChild(rs.rectangle(28, 70, 150, 110, {stroke:'#38bdf8', strokeWidth:1.8, roughness:1, fill:'#38bdf810', fillStyle:'solid'}));
+    makeTxt(svg, 103, 92, '🪟 DISPLAY WINDOWS', '#7dd3fc', 10.5, 800);
+    makeTxt(svg, 103, 110, 'copies, reprinted', '#94a3b8', 9, 600);
+    makeTxt(svg, 103, 124, 'everywhere (CDN/cache)', '#94a3b8', 9, 600);
+    makeTxt(svg, 103, 142, 'a few seconds stale', '#7dd3fc', 9, 700);
+    makeTxt(svg, 103, 156, 'nobody bottlenecks', '#94a3b8', 8.5, 600);
+    makeTxt(svg, 103, 172, '= catalog + search', '#7dd3fc', 8.5, 700);
+    makeTxt(svg, 103, 200, '👥👥👥 the crowd browses free', '#94a3b8', 9, 700);
+
+    // flimsy cart (session)
+    svg.appendChild(rs.rectangle(210, 90, 110, 80, {stroke:'#a78bfa', strokeWidth:1.7, roughness:1, fill:'#a78bfa10', fillStyle:'solid'}));
+    makeTxt(svg, 265, 112, '🛒 FLIMSY CART', '#c4b5fd', 10, 800);
+    makeTxt(svg, 265, 130, 'yours, soft state', '#94a3b8', 9, 600);
+    makeTxt(svg, 265, 144, 'reserves NOTHING', '#c4b5fd', 9, 700);
+    makeTxt(svg, 265, 160, 'clerk empties if', '#94a3b8', 8.5, 600);
+    makeTxt(svg, 265, 172, 'abandoned', '#94a3b8', 8.5, 600);
+    arrow(svg, rs, 178, 125, 208, 125, '#a78bfa');
+
+    // checkout counter + floor manager
+    svg.appendChild(rs.rectangle(360, 70, 180, 112, {stroke:'#fbbf24', strokeWidth:2, roughness:1, fill:'#fbbf2410', fillStyle:'solid'}));
+    makeTxt(svg, 450, 92, '🧑‍💼 FLOOR MANAGER', '#fcd34d', 11, 800);
+    makeTxt(svg, 450, 108, 'runs checkout in', '#94a3b8', 9, 600);
+    makeTxt(svg, 450, 122, 'strict order…', '#94a3b8', 9, 600);
+    makeTxt(svg, 450, 140, 'and can UNDO', '#fcd34d', 9.5, 800);
+    makeTxt(svg, 450, 154, 'any step in reverse', '#94a3b8', 9, 600);
+    makeTxt(svg, 450, 172, '= saga + compensation', '#fcd34d', 8.5, 700);
+    arrow(svg, rs, 320, 125, 358, 125, '#fbbf24');
+
+    // stockroom (reservation)
+    svg.appendChild(rs.rectangle(580, 70, 260, 52, {stroke:'#22c55e', strokeWidth:1.7, roughness:1, fill:'#22c55e10', fillStyle:'solid'}));
+    makeTxt(svg, 710, 90, '📦 STOCKROOM — reserved shelf', '#86efac', 10, 800);
+    makeTxt(svg, 710, 108, 'holds YOUR unit · nobody else can grab it = no oversell', '#94a3b8', 8.5, 600);
+    arrow(svg, rs, 540, 110, 578, 96, '#22c55e');
+    makeTxt(svg, 548, 90, '1. hold', '#86efac', 8.5, 800, false, 'start');
+
+    // payment desk (idempotency)
+    svg.appendChild(rs.rectangle(580, 132, 260, 52, {stroke:'#38bdf8', strokeWidth:1.7, roughness:1, fill:'#38bdf810', fillStyle:'solid'}));
+    makeTxt(svg, 710, 152, '🧾 PAYMENT DESK — unique receipt stamp', '#7dd3fc', 10, 800);
+    makeTxt(svg, 710, 170, 'double-tap? same stamp → charged once = idempotency', '#94a3b8', 8.5, 600);
+    arrow(svg, rs, 540, 140, 578, 150, '#38bdf8');
+    makeTxt(svg, 548, 134, '2. charge', '#7dd3fc', 8.5, 800, false, 'start');
+
+    // ledger + loading dock
+    svg.appendChild(rs.rectangle(580, 194, 125, 48, {stroke:'#a78bfa', strokeWidth:1.6, roughness:1, fill:'#a78bfa10', fillStyle:'solid'}));
+    makeTxt(svg, 642, 214, '📒 LEDGER', '#c4b5fd', 10, 800);
+    makeTxt(svg, 642, 230, 'write the order', '#94a3b8', 8.5, 600);
+    svg.appendChild(rs.rectangle(715, 194, 125, 48, {stroke:'#64748b', strokeWidth:1.6, roughness:1, fill:'none'}));
+    makeTxt(svg, 777, 214, '🔔 LOADING DOCK', '#cbd5e1', 9, 800);
+    makeTxt(svg, 777, 230, 'ship it (events)', '#94a3b8', 8.5, 600);
+    arrow(svg, rs, 450, 182, 450, 210, '#fbbf24');
+    arrow(svg, rs, 480, 218, 578, 218, '#a78bfa');
+    makeTxt(svg, 460, 206, '3. write order', '#c4b5fd', 8.5, 700, false, 'start');
+    arrow(svg, rs, 705, 218, 714, 218, '#64748b');
+
+    // undo loop
+    svg.appendChild(rs.rectangle(360, 262, 480, 42, {stroke:'#fb7185', strokeWidth:1.6, roughness:1, fill:'#fb718508', fillStyle:'solid'}));
+    makeTxt(svg, 600, 282, '🔄 UNDO IN REVERSE — card declined → put item back · crash after paying → refund, then put item back', '#fca5a5', 9.5, 700);
+    makeTxt(svg, 600, 297, '(the manager never pretends it was one magic instant — three departments, one ordered ritual with an undo for each step)', '#94a3b8', 8.5, 600);
+    arrow(svg, rs, 450, 242, 450, 260, '#fb7185');
+
+    makeTxt(svg, 440, 338, 'LEFT: a free crowd browses cheap copied windows (catalog + CDN + cache) — eventually consistent, built for scale.', '#7dd3fc', 10, 700);
+    makeTxt(svg, 440, 358, 'RIGHT: a sacred counter reserves stock, stamps the receipt once, writes the order — strongly consistent, built for correctness,', '#fca5a5', 9.6, 700);
+    makeTxt(svg, 440, 374, 'with an undo for every step. Never sell what you can\'t reserve; never charge what you can\'t stamp.', '#86efac', 9.6, 700);
+  }
+
+  // ── DIAGRAM 2: the browse-and-buy architecture ───────────────────────
+  function drawArchDiagram(){
+    var svg = document.getElementById('arch-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+
+    makeTxt(svg, 440, 24, 'TWO PATHS, ONE STORE: BROWSE (SCALE) ‖ BUY (CORRECTNESS)', '#e2e8f0', 14, 800);
+
+    // client
+    svg.appendChild(rs.rectangle(30, 60, 120, 70, {stroke:'#64748b', strokeWidth:1.7, roughness:1, fill:'#64748b08', fillStyle:'solid'}));
+    makeTxt(svg, 90, 90, '📱 CLIENT', '#cbd5e1', 11, 800);
+    makeTxt(svg, 90, 110, 'web / app', '#94a3b8', 9, 600);
+
+    // api gateway
+    svg.appendChild(rs.rectangle(180, 60, 110, 70, {stroke:'#a78bfa', strokeWidth:1.7, roughness:1, fill:'#a78bfa08', fillStyle:'solid'}));
+    makeTxt(svg, 235, 88, '🚪 API', '#c4b5fd', 11, 800);
+    makeTxt(svg, 235, 104, 'GATEWAY', '#c4b5fd', 10, 800);
+    makeTxt(svg, 235, 120, '(Day 27)', '#94a3b8', 8.5, 600);
+    arrow(svg, rs, 150, 95, 178, 95, '#64748b');
+
+    // ── BROWSE PATH (top) ──
+    makeTxt(svg, 560, 55, '◄ BROWSE PATH — read-heavy, cached, eventually consistent ►', '#7dd3fc', 10, 800);
+    svg.appendChild(rs.rectangle(330, 70, 110, 44, {stroke:'#38bdf8', strokeWidth:1.6, roughness:1, fill:'#38bdf810', fillStyle:'solid'}));
+    makeTxt(svg, 385, 90, '🌐 CDN', '#7dd3fc', 10.5, 800);
+    makeTxt(svg, 385, 105, 'images/pages', '#94a3b8', 8.3, 600);
+    svg.appendChild(rs.rectangle(455, 70, 110, 44, {stroke:'#38bdf8', strokeWidth:1.6, roughness:1, fill:'#38bdf810', fillStyle:'solid'}));
+    makeTxt(svg, 510, 90, '⚡ CACHE', '#7dd3fc', 10.5, 800);
+    makeTxt(svg, 510, 105, 'hot products', '#94a3b8', 8.3, 600);
+    svg.appendChild(rs.rectangle(580, 70, 120, 44, {stroke:'#38bdf8', strokeWidth:1.6, roughness:1, fill:'none'}));
+    makeTxt(svg, 640, 90, '📚 CATALOG', '#7dd3fc', 10, 800);
+    makeTxt(svg, 640, 105, 'read replicas', '#94a3b8', 8.3, 600);
+    svg.appendChild(rs.rectangle(715, 70, 120, 44, {stroke:'#38bdf8', strokeWidth:1.6, roughness:1, fill:'none'}));
+    makeTxt(svg, 775, 90, '🔎 SEARCH', '#7dd3fc', 10, 800);
+    makeTxt(svg, 775, 105, 'inverted index', '#94a3b8', 8.3, 600);
+    arrow(svg, rs, 290, 85, 328, 90, '#38bdf8');
+    arrow(svg, rs, 565, 92, 578, 92, '#38bdf8');
+    arrow(svg, rs, 700, 92, 713, 92, '#38bdf8');
+
+    // ── BUY PATH (middle) ──
+    makeTxt(svg, 500, 150, '◄ BUY PATH — write-heavy, orchestrated, strongly consistent ►', '#fca5a5', 10, 800);
+    // cart
+    svg.appendChild(rs.rectangle(300, 165, 110, 56, {stroke:'#a78bfa', strokeWidth:1.6, roughness:1, fill:'#a78bfa10', fillStyle:'solid'}));
+    makeTxt(svg, 355, 186, '🛒 CART SVC', '#c4b5fd', 10, 800);
+    makeTxt(svg, 355, 202, 'Redis session', '#94a3b8', 8.3, 600);
+    makeTxt(svg, 355, 214, 'reserves nothing', '#c4b5fd', 8, 700);
+    arrow(svg, rs, 235, 130, 330, 164, '#a78bfa');
+
+    // checkout orchestrator
+    svg.appendChild(rs.rectangle(300, 250, 150, 70, {stroke:'#fbbf24', strokeWidth:2, roughness:1, fill:'#fbbf2410', fillStyle:'solid'}));
+    makeTxt(svg, 375, 272, '🧑‍💼 CHECKOUT', '#fcd34d', 10.5, 800);
+    makeTxt(svg, 375, 287, 'ORCHESTRATOR', '#fcd34d', 10, 800);
+    makeTxt(svg, 375, 303, 'runs the SAGA', '#94a3b8', 8.5, 700);
+    makeTxt(svg, 375, 315, '(Day 34)', '#94a3b8', 8, 600);
+    arrow(svg, rs, 355, 221, 370, 248, '#fbbf24');
+
+    // three services
+    var svcs = [
+      {y:235, icon:'📦', name:'INVENTORY', sub:'atomic reserve', col:'#22c55e', lc:'#86efac'},
+      {y:290, icon:'💳', name:'PAYMENT',   sub:'idempotency key', col:'#38bdf8', lc:'#7dd3fc'},
+      {y:345, icon:'📒', name:'ORDER',     sub:'write order row', col:'#a78bfa', lc:'#c4b5fd'}
+    ];
+    svcs.forEach(function(s){
+      svg.appendChild(rs.rectangle(520, s.y, 160, 42, {stroke:s.col, strokeWidth:1.7, roughness:1, fill:s.col+'10', fillStyle:'solid'}));
+      makeTxt(svg, 560, s.y+26, s.icon, '#e2e8f0', 15);
+      makeTxt(svg, 615, s.y+18, s.name, s.lc, 9.8, 800);
+      makeTxt(svg, 615, s.y+32, s.sub, '#94a3b8', 8, 600);
+      // own db
+      svg.appendChild(rs.rectangle(700, s.y+4, 70, 34, {stroke:s.col, strokeWidth:1.4, roughness:1, fill:'none'}));
+      makeTxt(svg, 735, s.y+25, '🗄 db', s.lc, 8.5, 700);
+      arrow(svg, rs, 450, 280, 518, s.y+20, s.col);
+      arrow(svg, rs, 680, s.y+21, 698, s.y+21, s.col);
+    });
+    makeTxt(svg, 470, 230, 'reserve → charge → createOrder', '#fcd34d', 8.3, 700, false, 'start');
+
+    // compensation note
+    makeTxt(svg, 600, 405, '↩ on failure: compensate in reverse — refund, then release the reservation', '#fca5a5', 9, 700);
+
+    // ── EVENT BUS + aftermath (bottom) ──
+    svg.appendChild(rs.rectangle(200, 430, 480, 40, {stroke:'#22c55e', strokeWidth:1.8, roughness:1, fill:'#22c55e10', fillStyle:'solid'}));
+    makeTxt(svg, 440, 455, '📨 EVENT BUS — order.placed (Kafka, Days 18–19)', '#86efac', 10.5, 800);
+    arrow(svg, rs, 440, 392, 440, 428, '#22c55e');
+
+    var after = [
+      {x:120, icon:'🔔', t:'Notifications', s:'(Day 50)'},
+      {x:340, icon:'🚚', t:'Fulfillment', s:'warehouse'},
+      {x:560, icon:'📊', t:'Analytics', s:'+ invoicing'}
+    ];
+    after.forEach(function(a){
+      svg.appendChild(rs.rectangle(a.x, 495, 180, 42, {stroke:'#64748b', strokeWidth:1.5, roughness:1, fill:'none'}));
+      makeTxt(svg, a.x+90, 514, a.icon+' '+a.t, '#cbd5e1', 9.5, 800);
+      makeTxt(svg, a.x+90, 528, a.s, '#94a3b8', 8, 600);
+      arrow(svg, rs, a.x+90, 472, a.x+90, 493, '#64748b');
+    });
+
+    makeTxt(svg, 440, 552, 'Browsing scales out on the top path (CDN/cache/replicas/search); buying is a careful saga on the middle path; the aftermath goes async on the event bus.', '#cbd5e1', 9.3, 700);
+  }
+
+  // ── DIAGRAM 3: the checkout saga ─────────────────────────────────────
+  function drawSagaDiagram(){
+    var svg = document.getElementById('saga-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+
+    makeTxt(svg, 440, 24, 'THE CHECKOUT SAGA — FORWARD STEPS & COMPENSATING UNDOS', '#e2e8f0', 14, 800);
+
+    var steps = [
+      {x:40,  icon:'📦', name:'RESERVE', sub:'atomic decrement', comp:'↩ RELEASE', col:'#22c55e', lc:'#86efac'},
+      {x:250, icon:'💳', name:'CHARGE',  sub:'idempotency key',  comp:'↩ REFUND',  col:'#38bdf8', lc:'#7dd3fc'},
+      {x:460, icon:'📒', name:'CREATE ORDER', sub:'write row',   comp:'↩ CANCEL',  col:'#a78bfa', lc:'#c4b5fd'},
+      {x:670, icon:'📨', name:'order.placed', sub:'emit event',  comp:'—',         col:'#fbbf24', lc:'#fcd34d'}
+    ];
+
+    // forward row
+    makeTxt(svg, 100, 62, 'FORWARD  (each a LOCAL commit in its own service)', '#86efac', 9.5, 800, false, 'start');
+    steps.forEach(function(s, i){
+      svg.appendChild(rs.rectangle(s.x, 75, 170, 70, {stroke:s.col, strokeWidth:1.9, roughness:1, fill:s.col+'10', fillStyle:'solid'}));
+      makeTxt(svg, s.x+28, 112, s.icon, '#e2e8f0', 18);
+      makeTxt(svg, s.x+108, 100, s.name, s.lc, 11, 800);
+      makeTxt(svg, s.x+108, 118, s.sub, '#94a3b8', 8.5, 600);
+      makeTxt(svg, s.x+108, 134, 'STEP '+(i+1), '#64748b', 7.5, 800, true);
+      if (i < steps.length-1){ arrow(svg, rs, s.x+170, 110, s.x+210, 110, s.col); }
+    });
+
+    // compensation row (reverse)
+    makeTxt(svg, 100, 205, 'COMPENSATE  (run in REVERSE if a later step fails)', '#fca5a5', 9.5, 800, false, 'start');
+    steps.forEach(function(s, i){
+      if (s.comp === '—') return;
+      svg.appendChild(rs.rectangle(s.x, 218, 170, 50, {stroke:'#fb7185', strokeWidth:1.6, roughness:1, fill:'#fb718508', fillStyle:'solid'}));
+      makeTxt(svg, s.x+85, 240, s.comp, '#fca5a5', 11, 800);
+      makeTxt(svg, s.x+85, 256, 'undo of step '+(i+1), '#94a3b8', 8, 600);
+      // down arrow from forward to comp
+      svg.appendChild(rs.line(s.x+85, 145, s.x+85, 216, {stroke:'#fb7185', strokeWidth:1.2, roughness:0.9, strokeLineDash:[4,4]}));
+      if (i > 0){ arrow(svg, rs, s.x+0, 243, s.x-40+0, 243, '#fb7185'); }
+    });
+    // reverse direction marker
+    makeTxt(svg, 230, 294, '◄ compensations roll back in reverse order', '#fca5a5', 9, 700, false, 'start');
+
+    makeTxt(svg, 440, 330, 'No single transaction spans the three services — so the saga gives you local commits + a compensating undo for each.', '#cbd5e1', 10, 700);
+    makeTxt(svg, 440, 350, 'You never end with money taken and no order, or stock gone and no sale. The payment\'s idempotency key makes every retry safe.', '#86efac', 9.5, 700);
+  }
+
+  function drawAll(){ drawAnchorDiagram(); drawArchDiagram(); drawSagaDiagram(); }
+  if (document.readyState === 'complete' || document.readyState === 'interactive') {
+    setTimeout(drawAll, 0);
+  } else {
+    document.addEventListener('DOMContentLoaded', drawAll);
+  }
+
+  // initial widget render
+  syncOverLabels();
+  resetSaga();
+})();
+</script>
+
+</body>
+</html>
