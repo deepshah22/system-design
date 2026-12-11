@@ -1,0 +1,1371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Day 52: Cassandra Deep Dive | System Design Mastery</title>
+  <meta name="description" content="Yesterday we built a whole store and said Cassandra is the always-writable database that backs its catalog and order history at planet scale. Today we open the hood. Cassandra is what you get when you bolt Amazon Dynamo's availability machinery (a masterless ring of equal nodes, consistent hashing, tunable quorums) onto Google Bigtable's wide-column data model and its log-structured storage engine. The single instinct that explains everything: there is no leader, so there is no single node whose death can stop a write — every node is equal, a write can land on any of them, and the cluster is built to never say 'no' to a write. You'll learn the ring and how consistent hashing (Day 14) with virtual nodes spreads data; tunable consistency, the famous R + W > RF rule that lets you dial each query between 'fast and eventually consistent' and 'slow and strongly consistent'; the LSM write path (append to a commit log, mutate an in-memory memtable, flush to immutable sorted SSTables, compact them later) that makes writes blindingly fast; the harder read path that merges many SSTables using bloom filters (Day 36); and how hinted handoff, read repair and Merkle-tree anti-entropy (Day 37) heal divergence. You'll run two live widgets — a Quorum Dial where you set RF, read and write consistency and kill nodes to watch the consistency-vs-availability trade appear, and an LSM Storage Engine where you write, flush, compact and read keys and watch bloom filters skip SSTables — plus three Excalidraw-style diagrams: the ring city of equal gatekeepers, the full cluster architecture, and the LSM write/read path." />
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { display:flex; align-items:center; gap:.5rem; font-size:.8rem; color:var(--text-muted); margin-bottom:1.5rem; }
+    .breadcrumb a { color: var(--text-muted); } .breadcrumb a:hover { color: var(--accent-light); }
+    .breadcrumb-sep { opacity: .4; }
+    .day-meta { display:flex; align-items:center; gap:.75rem; margin-bottom:1.25rem; flex-wrap:wrap; }
+    .meta-pill { display:inline-flex; align-items:center; gap:.35rem; font-size:.75rem; font-weight:600; color:var(--text-muted); background:var(--bg-card); border:1px solid var(--border); padding:.25rem .65rem; border-radius:20px; }
+    .day-hero h1 { font-size: clamp(1.7rem, 4vw, 2.8rem); margin-bottom: 1rem; }
+    .day-hero .lead { font-size: 1.1rem; color: var(--text-secondary); max-width: 700px; margin-bottom: 1.75rem; }
+    .day-hero-actions { display:flex; gap:.75rem; flex-wrap:wrap; }
+    .page-layout { display:grid; grid-template-columns: 220px 1fr; gap:3rem; align-items:start; margin-top:2.5rem; }
+    @media (max-width: 900px) { .page-layout { grid-template-columns: 1fr; } .toc-sidebar { display:none; } }
+    .toc-sidebar { position: sticky; top: 80px; }
+    .toc-title { font-size:.7rem; font-weight:700; text-transform:uppercase; letter-spacing:.08em; color:var(--text-muted); margin-bottom:.75rem; }
+    .toc a { display:block; font-size:.8rem; color:var(--text-muted); padding:.3rem 0; border-left:2px solid transparent; padding-left:.75rem; text-decoration:none; transition:all .15s; }
+    .toc a:hover, .toc a.active { color: var(--accent-light); border-left-color: var(--accent); }
+    section { margin-bottom: 2.75rem; }
+    section h2 { font-size: 1.5rem; margin-bottom: 1rem; }
+    section h3 { font-size: 1.1rem; margin: 1.25rem 0 .6rem; }
+    section p, section li { color: var(--text-secondary); line-height: 1.75; }
+    .algo-table { width:100%; border-collapse: collapse; margin: 1rem 0; font-size: .88rem; }
+    .algo-table th, .algo-table td { border:1px solid var(--border); padding:.6rem .8rem; text-align:left; vertical-align:top; }
+    .algo-table th { background: var(--bg-secondary); }
+    .algo-table code { white-space: nowrap; }
+    .page-nav { display:flex; justify-content:space-between; padding-top:2rem; border-top:1px solid var(--border); font-size:.9rem; gap:1rem; }
+    .page-nav a { color: var(--accent); text-decoration:none; font-weight:600; }
+    .coming-soon-link { opacity: .5; pointer-events: none; }
+    .diagram-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; margin: 1rem 0; overflow-x:auto; }
+    .diagram-box svg { display:block; margin: 0 auto; }
+    .flow-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.25rem 1.5rem; margin: 1rem 0; }
+    .flow-step { display:flex; gap:.75rem; align-items:flex-start; padding:.6rem 0; border-bottom:1px dashed var(--border); }
+    .flow-step:last-child { border-bottom:none; }
+    .flow-step strong { color: var(--text-primary); }
+    .flow-step > span.n { font-weight:800; color: var(--accent-light); min-width:1.6rem; font-family:'JetBrains Mono',monospace; }
+    .pillar-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:1rem; margin:1rem 0 1.5rem; }
+    .pillar-card { background: var(--bg-card); border:1px solid var(--border); border-left-width:4px; border-radius: var(--radius); padding:1rem 1.2rem; }
+    .pillar-card.conf { border-left-color:#38bdf8; } .pillar-card.integ { border-left-color:#a78bfa; } .pillar-card.avail { border-left-color:#22c55e; } .pillar-card.amber { border-left-color:#fbbf24; }
+    .pillar-card h4 { margin:0 0 .4rem; font-size:1.02rem; display:flex; align-items:center; gap:.4rem; }
+    .pillar-card.conf h4 { color:#7dd3fc; } .pillar-card.integ h4 { color:#c4b5fd; } .pillar-card.avail h4 { color:#86efac; } .pillar-card.amber h4 { color:#fcd34d; }
+    .pillar-card p { margin:.25rem 0; font-size:.83rem; }
+    .code-label { font-size:.68rem; text-transform:uppercase; letter-spacing:.06em; color:var(--text-muted); margin:1rem 0 .1rem; font-weight:700; }
+    .mode-toggle { display:inline-flex; gap:.4rem; background:var(--bg-secondary); padding:.3rem; border-radius:10px; margin-bottom:1.1rem; border:1px solid var(--border); flex-wrap:wrap; }
+    .mode-toggle button { border:none; background:transparent; color:var(--text-muted); font-weight:700; font-size:.82rem; padding:.45rem .9rem; border-radius:7px; cursor:pointer; transition:all .15s; }
+    .mode-toggle button.active { background: var(--accent); color:#fff; }
+    .sim-panel { display:none; } .sim-panel.active { display:block; }
+    .q-status { text-align:center; font-weight:700; font-size:.88rem; padding:.55rem 1rem; border-radius: var(--radius); margin:.75rem 0 1rem; line-height:1.6; }
+    .q-status.ok { background:#22c55e18; color:#22c55e; border:1px solid #22c55e55; }
+    .q-status.warn { background:#f59e0b18; color:#fbbf24; border:1px solid #f59e0b55; }
+    .q-status.bad { background:#fb718518; color:#fb7185; border:1px solid #fb718555; }
+    .q-status.info { background:#38bdf818; color:#7dd3fc; border:1px solid #38bdf855; }
+    .sim-controls { display:flex; gap:.6rem; flex-wrap:wrap; align-items:center; margin:.5rem 0 1rem; }
+    .stat-row { display:flex; gap:.6rem; flex-wrap:wrap; margin:.9rem 0; }
+    .stat-chip { flex:1; min-width:110px; background:var(--bg-card); border:1px solid var(--border); border-radius:var(--radius); padding:.6rem .8rem; text-align:center; }
+    .stat-chip .sv { font-size:1.2rem; font-weight:800; color:var(--text-primary); font-family:'JetBrains Mono',monospace; }
+    .stat-chip .sv.good { color:#86efac; } .stat-chip .sv.warn { color:#fbbf24; } .stat-chip .sv.blue { color:#7dd3fc; } .stat-chip .sv.bad { color:#fca5a5; } .stat-chip .sv.violet { color:#c4b5fd; }
+    .stat-chip .sl { font-size:.65rem; text-transform:uppercase; letter-spacing:.04em; color:var(--text-muted); margin-top:.2rem; }
+    .rule-box { background:var(--bg-secondary); border:1px solid var(--border); border-radius:var(--radius); padding:.9rem 1.1rem; margin:1rem 0; font-size:.84rem; }
+    .rule-box code { font-family:'JetBrains Mono',monospace; color:#7dd3fc; }
+    .diagram-caption { font-size:.76rem; color:var(--text-muted); text-align:center; margin-top:.3rem; }
+    .range-wrap { display:flex; align-items:center; gap:.6rem; font-size:.8rem; color:var(--text-muted); flex-wrap:wrap; }
+    .range-wrap input[type=range] { accent-color:#8b5cf6; }
+    .toggle-pill { display:inline-flex; align-items:center; gap:.4rem; font-size:.8rem; font-weight:700; color:#cbd5e1; cursor:pointer; user-select:none; border:1.5px solid var(--border); background:#0b1120; border-radius:8px; padding:.35rem .65rem; }
+    .toggle-pill.on { border-color:#8b5cf6; background:#8b5cf618; color:#c4b5fd; }
+    .legend-row { display:flex; gap:1.1rem; flex-wrap:wrap; font-size:.7rem; color:var(--text-muted); margin:.5rem 0 .2rem; }
+    .legend-row span i { display:inline-block; width:11px; height:11px; border-radius:3px; margin-right:.3rem; vertical-align:middle; border:1.5px solid; font-style:normal; }
+    /* ── preset / scenario pills ─────────────────────────────── */
+    .scenario-pick { display:flex; gap:.45rem; flex-wrap:wrap; margin:.3rem 0 .8rem; }
+    .scenario-pill { border:1.5px solid var(--border); background:#0b1120; color:#cbd5e1; border-radius:8px; padding:.45rem .7rem; font-size:.78rem; font-weight:700; cursor:pointer; transition:all .15s; }
+    .scenario-pill.active { border-color:#8b5cf6; background:#8b5cf618; color:#c4b5fd; }
+    /* ── quorum dial widget ──────────────────────────────────── */
+    .ring-pips { display:flex; gap:7px; flex-wrap:wrap; margin:.6rem 0 .3rem; }
+    .node-pip { width:54px; border:1.6px solid #22c55e; border-radius:8px; background:#22c55e12; text-align:center; padding:.4rem .2rem; transition:all .2s; }
+    .node-pip .np-ico { font-size:1rem; display:block; }
+    .node-pip .np-lbl { font-size:.56rem; font-weight:800; color:#86efac; display:block; margin-top:.1rem; font-family:'JetBrains Mono',monospace; }
+    .node-pip.down { border-color:#475569; background:#0b1120; opacity:.55; }
+    .node-pip.down .np-lbl { color:#64748b; }
+    .qbar { display:flex; gap:5px; margin:.8rem 0 .4rem; }
+    .qcell { flex:1; min-width:30px; height:52px; border:1.8px solid var(--border); border-radius:8px; background:#0b1120; display:flex; flex-direction:column; align-items:center; justify-content:center; font-size:.6rem; font-weight:800; font-family:'JetBrains Mono',monospace; color:#64748b; transition:all .2s; text-align:center; line-height:1.2; }
+    .qcell .qc-top { font-size:.9rem; }
+    .qcell.w { border-color:#fbbf24; background:#fbbf2418; color:#fcd34d; }
+    .qcell.r { border-color:#38bdf8; background:#38bdf818; color:#7dd3fc; }
+    .qcell.both { border-color:#22c55e; background:#22c55e22; color:#86efac; box-shadow:0 0 0 2px #22c55e33; }
+    .qbar-legend { display:flex; gap:1rem; flex-wrap:wrap; font-size:.68rem; color:var(--text-muted); margin:.2rem 0 .6rem; }
+    .qbar-legend b { font-weight:800; }
+    /* ── LSM storage engine widget ───────────────────────────── */
+    .lsm-grid { display:grid; grid-template-columns:1fr 1fr; gap:1rem; margin:.8rem 0; }
+    @media (max-width:640px){ .lsm-grid { grid-template-columns:1fr; } }
+    .lsm-box { border:1.5px solid var(--border); border-radius:10px; background:#0b1120; padding:.7rem .8rem; }
+    .lsm-box h5 { margin:0 0 .4rem; font-size:.74rem; text-transform:uppercase; letter-spacing:.05em; font-weight:800; display:flex; align-items:center; gap:.35rem; }
+    .lsm-box.mem h5 { color:#fcd34d; } .lsm-box.log h5 { color:#86efac; } .lsm-box.sst h5 { color:#7dd3fc; }
+    .lsm-box .sub { font-size:.64rem; color:#64748b; margin:0 0 .5rem; font-weight:600; }
+    .mem-meter { height:7px; border-radius:4px; background:#1e293b; overflow:hidden; margin:.3rem 0 .5rem; }
+    .mem-fill { height:100%; width:0%; background:linear-gradient(90deg,#f59e0b,#fbbf24); transition:width .25s; }
+    .kv-row { display:flex; justify-content:space-between; gap:.5rem; font-family:'JetBrains Mono',monospace; font-size:.72rem; padding:.22rem .45rem; border-radius:5px; background:#1e293b55; margin-bottom:3px; }
+    .kv-row .kvk { color:#e2e8f0; font-weight:700; }
+    .kv-row .kvv { color:#94a3b8; }
+    .kv-row.tomb .kvv { color:#fca5a5; }
+    .kv-row.hit { background:#22c55e22; box-shadow:0 0 0 1.5px #22c55e55; }
+    .kv-empty { font-size:.68rem; color:#475569; font-style:italic; padding:.3rem .2rem; }
+    .sst-stack { display:flex; flex-direction:column; gap:.5rem; }
+    .sst-box { border:1.4px solid #38bdf855; border-radius:8px; background:#38bdf80a; padding:.45rem .55rem; transition:all .2s; }
+    .sst-box .sst-head { display:flex; justify-content:space-between; align-items:center; font-size:.62rem; font-weight:800; color:#7dd3fc; margin-bottom:.3rem; font-family:'JetBrains Mono',monospace; }
+    .sst-box .sst-imm { font-size:.52rem; color:#64748b; border:1px solid #475569; border-radius:10px; padding:.03rem .3rem; }
+    .sst-box.scanned { border-color:#fbbf24; background:#fbbf2410; box-shadow:0 0 0 2px #fbbf2433; }
+    .sst-box.skipped { opacity:.45; }
+    .sst-box.skipped .sst-head { color:#64748b; }
+    .key-btns { display:flex; gap:.4rem; flex-wrap:wrap; align-items:center; margin:.3rem 0 .2rem; }
+    .key-btns .kb { border:1.5px solid var(--border); background:#0b1120; color:#cbd5e1; border-radius:7px; padding:.4rem .6rem; font-size:.74rem; font-weight:700; cursor:pointer; font-family:'JetBrains Mono',monospace; transition:all .15s; }
+    .key-btns .kb:hover { border-color:#8b5cf6; color:#c4b5fd; }
+    .read-trace { font-size:.72rem; color:#94a3b8; line-height:1.6; margin-top:.3rem; }
+    .read-trace .rt { display:block; padding:.1rem 0; }
+    .read-trace .rt b { color:#e2e8f0; }
+  </style>
+</head>
+<body>
+
+<nav class="nav">
+  <div class="container nav-inner">
+    <a href="../index.html" class="nav-logo"><span class="nav-logo-icon">⚙</span> System Design Mastery</a>
+    <div class="nav-center">
+      <div class="nav-progress-bar"><div class="nav-progress-fill"></div></div>
+      <span class="nav-progress-label">0/90 days</span>
+    </div>
+    <div class="nav-actions"><a href="../index.html" class="btn btn-ghost btn-sm">← All Days</a></div>
+  </div>
+</nav>
+
+<div class="day-hero">
+  <div class="container">
+    <div class="breadcrumb">
+      <a href="../index.html">Home</a><span class="breadcrumb-sep">/</span>
+      <a href="../index.html#phases">Phase 2: Intermediate Systems</a><span class="breadcrumb-sep">/</span>
+      <span>Day 52</span>
+    </div>
+    <div class="day-meta">
+      <span class="meta-pill">📅 Day 52 of 90</span>
+      <span class="meta-pill">⏱ ~42 min read</span>
+      <span class="meta-pill">📗 Phase 2 — Intermediate Systems</span>
+      <span class="meta-pill">🗂 Week 8 — Advanced Storage</span>
+    </div>
+    <h1>Cassandra Deep Dive<br><span style="color:var(--accent)">A Ring of Equals, Built to Never Say No</span></h1>
+    <p class="lead">
+      Yesterday we built a whole store and called Cassandra the <strong>always-writable</strong> database behind its catalog and order history. Today we open the
+      hood. Cassandra is what you get when you bolt <strong>Amazon Dynamo's availability machinery</strong> — a <em>masterless</em> ring of equal nodes, consistent
+      hashing, tunable quorums — onto <strong>Google Bigtable's wide-column data model</strong> and its <em>log-structured</em> storage engine. One instinct
+      explains everything else: <strong>there is no leader</strong>, so there is no single node whose death can stop a write. Every node is equal, a write can land
+      on <em>any</em> of them, and the whole system is engineered to <em>never say “no”</em> to a write. From that one choice flow the famous
+      <strong>tunable-consistency rule</strong> (<code>R + W &gt; RF</code>), the blazing-fast <strong>LSM write path</strong> (append a log, mutate memory, flush
+      immutable files, compact later), the trickier read path that merges many files with <strong>bloom filters</strong>, and the self-healing of
+      <strong>hinted handoff, read repair and Merkle-tree anti-entropy</strong>. You'll run two live widgets — a <strong>Quorum Dial</strong> and an <strong>LSM
+      Storage Engine</strong> — and study three Excalidraw-style diagrams.
+    </p>
+    <div class="day-hero-actions">
+      <button id="mark-complete-btn" class="btn btn-primary">Mark as Complete</button>
+      <a href="#practice" class="btn btn-ghost">Practice Questions</a>
+    </div>
+  </div>
+</div>
+
+<div class="container">
+  <div class="page-layout">
+
+    <aside class="toc-sidebar">
+      <nav class="toc">
+        <div class="toc-title">On this page</div>
+        <a href="#anchor">Visual Anchor</a>
+        <a href="#story">The Story</a>
+        <a href="#model">Mental Model</a>
+        <a href="#sim">Try It Yourself</a>
+        <a href="#why">Why This Exists</a>
+        <a href="#ring">The Ring &amp; the Write</a>
+        <a href="#quorum">Tunable Consistency</a>
+        <a href="#lsm">The LSM Storage Engine</a>
+        <a href="#heal">Self-Healing</a>
+        <a href="#model2">Data Modelling</a>
+        <a href="#tradeoffs">The Hard Parts</a>
+        <a href="#palace">Memory Palace</a>
+        <a href="#graph">Connections</a>
+        <a href="#mistakes">Common Mistakes</a>
+        <a href="#recall">Active Recall</a>
+        <a href="#realworld">Real-World Engineering</a>
+        <a href="#flashcards">Flashcards</a>
+        <a href="#practice">Memory Test</a>
+        <a href="#takeaway">Takeaway</a>
+      </nav>
+    </aside>
+
+    <main>
+
+      <section id="anchor">
+        <h2>Visual Memory Anchor</h2>
+        <div class="anchor-card">
+          <div class="anchor-emoji">💍 🏛️ 🚫👑 🗣️ 📜</div>
+          <div class="anchor-text">
+            <h4>Picture this</h4>
+            <p>Picture a perfectly round <strong>city built as a single ring road</strong>, and standing along it, shoulder to shoulder, a circle of
+            <strong>identical gatekeepers</strong>. There is <em>no king</em> — no palace, no throne, no one gatekeeper who outranks the others. Every gatekeeper
+            is exactly the same: each can take a request, each can answer one, and the ring keeps running perfectly even if several of them wander off for a nap.
+            This “no king” rule is the <strong>whole personality</strong> of the city. Because nobody is in charge, there is no single person whose absence can
+            <em>stop</em> the city from accepting your delivery.</p>
+            <p>When you arrive with a parcel (a <strong>write</strong>), you hand it to <em>whichever</em> gatekeeper you reach first — they become your
+            <strong>coordinator</strong> for that errand. They don't necessarily keep the parcel themselves. Each spot on the ring owns a slice of addresses
+            (its <strong>token range</strong>, decided by hashing the parcel's name), so the coordinator walks your parcel to the gatekeeper who owns that slice
+            — and, crucially, drops a <strong>copy with the next few gatekeepers clockwise</strong> too. That “keep N copies around the ring” habit is the
+            <strong>replication factor</strong>: lose one gatekeeper and the copies next door still have your parcel.</p>
+            <p>Here's the clever part — <em>you</em> decide how careful each errand is. You can tell the coordinator: “I'm in a hurry, I'll trust the
+            <strong>first</strong> gatekeeper who says ‘got it’” (fast, maybe slightly stale), or “wait until a <strong>majority</strong> of the copies confirm”
+            (slower, but safe), or “wait for <strong>all</strong> of them.” The same choice applies when you ask to <em>read</em> something back. And there's one
+            beautiful rule: if the number of copies you insist on for a <em>write</em> plus the number you insist on for a <em>read</em> is <strong>more than the
+            total copies</strong>, then the read group and the write group <em>must share at least one gatekeeper</em> — so a read is guaranteed to touch someone
+            who saw the latest write. That's <strong>tunable consistency</strong> in one sentence.</p>
+            <p>And the gatekeepers gossip. Constantly. In quiet whispers (<strong>gossip protocol</strong>, Day&nbsp;37) they tell each other “I'm alive, here's
+            who I last heard from.” If one was napping during a delivery, a neighbour quietly hands over the parcel it was holding for them when they wake
+            (<strong>hinted handoff</strong>); now and then they compare fingerprints of their records and reconcile any differences (<strong>Merkle-tree
+            anti-entropy repair</strong>). Hold the whole picture: <strong>a ring of equal gatekeepers with no king (masterless, always writable), each owning a
+            slice and keeping N copies clockwise (consistent hashing + replication), where you dial how many must agree per request (tunable quorums), who gossip
+            to stay in sync and quietly heal their differences.</strong> That ring city <em>is</em> Cassandra.</p>
+          </div>
+        </div>
+
+        <div class="diagram-box">
+          <svg id="anchor-diagram" width="880" height="500" viewBox="0 0 880 500"></svg>
+          <div class="diagram-caption">The ring city of equal gatekeepers: no king, a write lands on any node (the coordinator), each node owns a token slice and copies ride clockwise to the next few (replication factor), nodes gossip to stay alive-aware and heal divergence.</div>
+        </div>
+      </section>
+
+      <section id="story">
+        <h2>The Story</h2>
+        <div class="story-box">
+          <p>
+            <span class="story-character">Marcus</span> ran the order-history service for the store we designed on Day&nbsp;51. It lived on a single big SQL
+            primary with two read replicas — the classic <em>leader-and-followers</em> shape from <strong>Day&nbsp;12</strong>. For a year it was fine. Then the
+            store went global, and two things broke at once. First, writes: every order, every status change, every “package scanned at depot” event funnelled
+            through the <em>one</em> primary, and on peak days it simply couldn't ingest fast enough — the write queue backed up and confirmations lagged.
+            Second, and worse, one night the primary's disk controller failed. Failover to a replica took <strong>nine minutes</strong>, and for those nine
+            minutes <em>the store could not record a single order</em>. For a business that makes money by the second, an un-writable database is a fire.
+          </p>
+          <p>
+            Marcus's instinct was to scale the primary up — a bigger box, faster disks. But that only moves the wall further away; there is still <em>one</em>
+            wall, and one machine whose death stops all writes. The real problem wasn't size. It was the <strong>shape</strong>: a single leader is a single point
+            of failure for writes <em>by design</em>. So he asked a heretical question: <em>what if there were no leader at all?</em> What if every node could
+            accept any write, and losing a node simply meant the others carried on?
+          </p>
+          <p>
+            That question is exactly the one Amazon asked when it built <strong>Dynamo</strong> for its shopping carts (Day&nbsp;39), and it's the shape Cassandra
+            gives you off the shelf. Marcus moved order history onto a Cassandra ring: a <strong>masterless</strong> set of equal nodes using <strong>consistent
+            hashing</strong> (Day&nbsp;14) to split the data, keeping <strong>three copies</strong> of every row, where any node can take a write. Writes stopped
+            funnelling — they spread across the whole ring and became almost absurdly fast, because each one just <em>appends to a log and touches memory</em>
+            (the LSM trick you'll meet below). When a node died, the store didn't even hiccup: the other copies kept serving, and the dead node's parcels were
+            quietly handed off by its neighbours. And for the one query that <em>had</em> to be exactly right — “show the customer the order they just placed” —
+            Marcus dialled that read up to <strong>QUORUM</strong>, while leaving the firehose of status-event writes at a fast, cheap consistency level. Same
+            database, two different promises, chosen per query. The nine-minute outage became structurally impossible.
+          </p>
+        </div>
+      </section>
+
+      <section id="model">
+        <div class="model-card">
+          <div class="model-label">What should stay in your head</div>
+          <div class="model-statement">Cassandra is <strong>Dynamo's ring + Bigtable's storage engine</strong>. <strong>(1) Masterless &amp; always-writable:</strong>
+          there is no leader; every node is equal, a write can land on any node (the <em>coordinator</em>), and the cluster is designed to accept writes even
+          while nodes are down — it chooses <em>availability</em> (it's the “AP” corner of CAP, Day&nbsp;10, with <em>tunable</em> consistency). <strong>(2) Data
+          is spread by consistent hashing</strong> (Day&nbsp;14) around a token <em>ring</em>, with <em>virtual nodes</em> for even balance, and every row is
+          replicated to <strong>RF</strong> nodes (the replication factor). <strong>(3) You tune consistency per query</strong> with read/write levels, and the
+          golden rule is <code>R + W &gt; RF</code>: if the replicas a read waits for plus the replicas a write waits for exceed the total copies, the two sets
+          <em>must overlap</em>, so the read is guaranteed to see the latest write (strong-ish). Pick <code>R + W ≤ RF</code> and you trade that guarantee for
+          speed and availability. <strong>(4) The storage engine is an LSM tree:</strong> a write appends to a <em>commit log</em> (durability) and updates an
+          in-memory <em>memtable</em>; when the memtable fills it is <em>flushed</em> to an immutable, sorted <em>SSTable</em> on disk; background
+          <em>compaction</em> merges SSTables. Writes are fast (append-only, never overwrite); reads are harder (merge the memtable with several SSTables, using
+          <em>bloom filters</em> to skip files that can't hold the key). <strong>(5) It heals itself</strong> with hinted handoff, read repair, and Merkle-tree
+          anti-entropy (Day&nbsp;37). One-line test: <em>a leaderless ring that never refuses a write, lets you dial each query along the consistency/availability
+          line, and stores everything as append-only sorted files it merges and compacts.</em></div>
+        </div>
+      </section>
+
+      <section id="sim">
+        <h2>Try It Yourself — The Quorum Dial &amp; the Storage Engine</h2>
+        <div class="sim-box">
+          <p>Two demos for the two ideas that make Cassandra <em>Cassandra</em>. In <strong>The Quorum Dial</strong> you set the replication factor and the
+          read/write consistency levels, then knock nodes offline — and watch the <code>R + W &gt; RF</code> rule decide whether your reads are guaranteed fresh,
+          and whether the cluster can still serve you at all. In <strong>The LSM Storage Engine</strong> you write keys, watch the memtable flush into immutable
+          SSTables, run compaction, and then read a key back — watching bloom filters skip the files that can't possibly hold it.</p>
+
+          <div class="mode-toggle" id="mode-toggle">
+            <button class="active" data-mode="quorum">🎛️ The Quorum Dial</button>
+            <button data-mode="lsm">🗄️ The LSM Storage Engine</button>
+          </div>
+
+          <!-- ───────────── WIDGET 1: THE QUORUM DIAL ───────────── -->
+          <div class="sim-panel active" id="panel-quorum">
+            <p style="font-size:.82rem;color:var(--text-muted);margin:.2rem 0 .4rem;">Every row is stored on <strong>RF</strong> replica nodes. A write waits for
+            <strong>W</strong> of them to acknowledge; a read waits for <strong>R</strong> of them to answer (Cassandra then returns the value with the newest
+            timestamp). Drag the dials and knock nodes offline. The one rule that matters: <strong><code>R + W &gt; RF</code> ⇒ the read and write sets overlap ⇒
+            your read is guaranteed to see the latest write.</strong></p>
+
+            <div class="scenario-pick" id="q-presets">
+              <button class="scenario-pill" data-preset="fast">ONE / ONE — fast, AP</button>
+              <button class="scenario-pill active" data-preset="quorum">QUORUM / QUORUM — balanced</button>
+              <button class="scenario-pill" data-preset="writeall">ALL write / ONE read</button>
+              <button class="scenario-pill" data-preset="readall">ONE write / ALL read</button>
+            </div>
+
+            <div class="sim-controls">
+              <div class="range-wrap">
+                <span>Replication factor (RF)</span>
+                <input type="range" id="q-rf" min="1" max="5" value="3" />
+                <strong id="q-rf-val" style="color:#86efac;">3</strong>
+              </div>
+            </div>
+            <div class="sim-controls">
+              <div class="range-wrap">
+                <span>Write level (W)</span>
+                <input type="range" id="q-w" min="1" max="5" value="2" />
+                <strong id="q-w-val" style="color:#fcd34d;">2</strong>
+              </div>
+              <div class="range-wrap">
+                <span>Read level (R)</span>
+                <input type="range" id="q-r" min="1" max="5" value="2" />
+                <strong id="q-r-val" style="color:#7dd3fc;">2</strong>
+              </div>
+              <div class="range-wrap">
+                <span>Replicas offline</span>
+                <input type="range" id="q-down" min="0" max="5" value="0" />
+                <strong id="q-down-val" style="color:#fca5a5;">0</strong>
+              </div>
+            </div>
+
+            <div class="code-label">The RF replica nodes for this row</div>
+            <div class="ring-pips" id="q-ring"></div>
+
+            <div class="code-label">Does the read set overlap the write set? (each cell = one of the RF copies)</div>
+            <div class="qbar" id="q-bar"></div>
+            <div class="qbar-legend">
+              <span><b style="color:#fcd34d;">▊ W</b> — copies a write waits for</span>
+              <span><b style="color:#7dd3fc;">▊ R</b> — copies a read waits for</span>
+              <span><b style="color:#86efac;">▊ overlap</b> — a copy in both sets (sees the latest write)</span>
+            </div>
+
+            <div class="stat-row">
+              <div class="stat-chip"><div class="sv" id="q-sum">4</div><div class="sl">R + W</div></div>
+              <div class="stat-chip"><div class="sv blue" id="q-rf2">3</div><div class="sl">RF (total copies)</div></div>
+              <div class="stat-chip"><div class="sv good" id="q-cons">Strong</div><div class="sl">Consistency</div></div>
+              <div class="stat-chip"><div class="sv good" id="q-avail">OK</div><div class="sl">Can serve?</div></div>
+            </div>
+
+            <div class="q-status info" id="q-status">Set the dials to see the trade.</div>
+          </div>
+
+          <!-- ───────────── WIDGET 2: THE LSM STORAGE ENGINE ───────────── -->
+          <div class="sim-panel" id="panel-lsm">
+            <p style="font-size:.82rem;color:var(--text-muted);margin:.2rem 0 .4rem;">A write <strong>appends to the commit log</strong> (durable) and updates the
+            in-memory <strong>memtable</strong>. When the memtable fills (here: 4 keys) it <strong>flushes</strong> to a new <em>immutable, sorted</em>
+            <strong>SSTable</strong> — writes never overwrite, they just stack newer files on top. <strong>Compaction</strong> merges SSTables, keeping the newest
+            value per key and purging tombstones. A <strong>read</strong> checks the memtable, then newest→oldest SSTables, using a <strong>bloom filter</strong>
+            to skip files that can't hold the key.</p>
+
+            <div class="key-btns" id="lsm-write-btns">
+              <span style="font-size:.74rem;color:#64748b;font-weight:700;">Write:</span>
+            </div>
+            <div class="sim-controls" style="margin-top:.2rem;">
+              <button class="btn btn-outline btn-sm" id="lsm-flush">⬇ Flush memtable</button>
+              <button class="btn btn-outline btn-sm" id="lsm-compact">🧹 Compact SSTables</button>
+              <button class="btn btn-ghost btn-sm" id="lsm-reset">↺ Reset</button>
+            </div>
+
+            <div class="stat-row">
+              <div class="stat-chip"><div class="sv good" id="lsm-writes">0</div><div class="sl">Writes logged</div></div>
+              <div class="stat-chip"><div class="sv warn" id="lsm-memn">0/4</div><div class="sl">Memtable fill</div></div>
+              <div class="stat-chip"><div class="sv blue" id="lsm-sstn">0</div><div class="sl">SSTables on disk</div></div>
+            </div>
+
+            <div class="lsm-grid">
+              <div class="lsm-box log mem">
+                <h5>📝 Memtable <span style="font-weight:600;color:#64748b;font-size:.64rem;">(RAM, mutable)</span></h5>
+                <div class="mem-meter"><div class="mem-fill" id="lsm-memfill"></div></div>
+                <div id="lsm-mem"></div>
+              </div>
+              <div class="lsm-box sst">
+                <h5>💽 SSTables <span style="font-weight:600;color:#64748b;font-size:.64rem;">(disk, immutable, sorted)</span></h5>
+                <div class="sst-stack" id="lsm-ssts"></div>
+              </div>
+            </div>
+
+            <div class="code-label">Read a key (watch the bloom filters skip files)</div>
+            <div class="key-btns" id="lsm-read-btns">
+              <span style="font-size:.74rem;color:#64748b;font-weight:700;">Read:</span>
+            </div>
+            <div class="q-status info" id="lsm-status" style="margin-top:.7rem;">Write a few keys, flush, then read one back.</div>
+            <div class="read-trace" id="lsm-trace"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="why">
+        <h2>Why This Exists</h2>
+        <p>Every database you've met so far on this course had a <strong>leader</strong>: one node that owns the writes, with followers copying from it
+        (Day&nbsp;12). That shape is wonderful for consistency — one brain, one source of truth — but it has a fatal flaw for a certain kind of workload: the
+        leader is a <strong>single point of failure for writes</strong>, and a <strong>single bottleneck for write throughput</strong>. Cassandra exists for the
+        workloads where that flaw is unacceptable. Four pressures created it:</p>
+        <div class="pillar-grid">
+          <div class="pillar-card avail"><h4>🟢 Writes must never stop</h4><p>Think message history, sensor readings, clickstreams, order events — data that
+          <em>arrives whether you're ready or not</em>. A leader failover (seconds to minutes) means <em>lost or rejected</em> writes. A <strong>masterless</strong>
+          ring has no failover: any surviving node takes the write. <strong>The design:</strong> no leader, so no single death stops writes.</p></div>
+          <div class="pillar-card amber"><h4>✍️ Write throughput, not read</h4><p>Some workloads write far more than they read (telemetry, logs, event streams).
+          A single leader caps your write rate. A ring <strong>spreads writes across every node</strong>, and the <strong>LSM</strong> engine makes each write an
+          append — no slow in-place update. <strong>The design:</strong> writes scale horizontally and are cheap.</p></div>
+          <div class="pillar-card conf"><h4>🌍 Span data centers, survive one dying</h4><p>Global products need copies on multiple continents and must survive an
+          entire region going dark. Cassandra replicates across data centers natively and lets a query stay in its local DC (<code>LOCAL_QUORUM</code>).
+          <strong>The design:</strong> multi-DC replication with per-DC quorums, baked in.</p></div>
+          <div class="pillar-card integ"><h4>🎚️ One size does not fit all queries</h4><p>Some reads must be exactly right; most can tolerate a little staleness.
+          A fixed consistency model forces one answer for everything. Cassandra makes consistency a <strong>per-query dial</strong> (Day&nbsp;10's tunability made
+          concrete). <strong>The design:</strong> choose speed vs. freshness per request.</p></div>
+        </div>
+        <p>The throughline: Cassandra trades the <em>simplicity</em> of a single leader for <em>availability and write scale</em>, and then hands the consistency
+        knob back to you per query. It is not a general-purpose database and it is not “a faster SQL.” It is a <strong>specialist</strong> — superb for
+        write-heavy, availability-critical, known-query workloads, and genuinely bad at the things relational databases are great at (joins, ad-hoc queries,
+        read-modify-write transactions). Knowing <em>which</em> workload you have is the whole decision.</p>
+      </section>
+
+      <section id="ring">
+        <h2>The Ring &amp; the Write</h2>
+        <p>Imagine the hash space as a giant clock face, <code>0</code> at the top running all the way around back to <code>0</code> — this is the
+        <strong>consistent-hashing ring</strong> from <strong>Day&nbsp;14</strong>. Every node is assigned one or more positions on the ring (its
+        <strong>tokens</strong>), and each node owns the slice of the ring from the previous token up to its own. To place a row, Cassandra hashes its
+        <strong>partition key</strong> to a point on the ring; the node owning that point is the row's primary replica, and the next <strong>RF − 1</strong> nodes
+        <em>clockwise</em> hold the copies. There is no central directory — the ring <em>is</em> the directory, and every node knows it (via gossip).</p>
+        <h3>Virtual nodes (vnodes): why the ring is balanced</h3>
+        <p>If each node held exactly one big slice, adding or removing a node would dump a huge range onto one neighbour and unbalance everything (the exact
+        problem Day&nbsp;14 warned about). Cassandra gives each physical node <strong>many small tokens</strong> — <em>virtual nodes</em> — scattered around the
+        ring. Now each node owns dozens of tiny slices interleaved with everyone else's, so data and load spread evenly, and when a node joins or leaves, it
+        trades <em>many small ranges</em> with <em>many</em> peers instead of one giant range with one peer. Rebalancing becomes smooth and parallel.</p>
+        <h3>What actually happens on a write</h3>
+        <div class="flow-box">
+          <div class="flow-step"><span class="n">1</span><div><strong>Pick a coordinator.</strong> The client connects to <em>any</em> node; that node becomes the
+          <strong>coordinator</strong> for this request. It need not own the data — it just orchestrates.</div></div>
+          <div class="flow-step"><span class="n">2</span><div><strong>Find the replicas.</strong> The coordinator hashes the partition key to a ring position and
+          identifies the <strong>RF</strong> replica nodes (itself maybe among them).</div></div>
+          <div class="flow-step"><span class="n">3</span><div><strong>Send to all replicas, wait for W.</strong> It forwards the write to <em>all</em> live
+          replicas but only waits for <strong>W</strong> acknowledgements (the write consistency level) before telling the client “done.”</div></div>
+          <div class="flow-step"><span class="n">4</span><div><strong>On each replica: log + memtable.</strong> Each replica appends the mutation to its
+          <strong>commit log</strong> (on disk, for crash durability) and applies it to the in-memory <strong>memtable</strong>. That's it — no read, no in-place
+          update, no lock. This is why Cassandra writes are so fast.</div></div>
+          <div class="flow-step"><span class="n">↩</span><div><strong>If a replica is down:</strong> the coordinator stores a <strong>hint</strong> — a note saying
+          “replica X missed this write” — and replays it when X returns (<em>hinted handoff</em>). The write still succeeds as long as W live replicas
+          ack.</div></div>
+        </div>
+        <div class="rule-box">
+          Shape to remember: <code>client → any node (coordinator) → hash(partition key) → RF replicas clockwise → wait for W acks</code>. There is no leader to
+          ask and no lock to take; a write is <strong>append commit log + update memtable</strong> on each replica. Downed replicas don't block the write — the
+          coordinator keeps a <strong>hint</strong> and replays it later.
+        </div>
+
+        <div class="diagram-box">
+          <svg id="arch-diagram" width="880" height="540" viewBox="0 0 880 540"></svg>
+          <div class="diagram-caption">The cluster: a client hits any node (the coordinator), which hashes the partition key to find RF replicas on the ring and waits for W acks; each replica's write is an append to the commit log plus a memtable update; gossip keeps membership, and a second data center mirrors the ring for LOCAL_QUORUM reads.</div>
+        </div>
+      </section>
+
+      <section id="quorum">
+        <h2>Tunable Consistency: the <code>R + W &gt; RF</code> Rule</h2>
+        <p>This is the single most important idea in the whole lesson, and it is pure arithmetic. Every row lives on <strong>RF</strong> replicas. When you
+        <em>write</em>, you choose how many replicas must acknowledge: <strong>W</strong>. When you <em>read</em>, you choose how many replicas must answer:
+        <strong>R</strong> (Cassandra returns the value with the newest timestamp among them). Now ask: <em>is the set of replicas a read talks to guaranteed to
+        include at least one replica that received the write?</em></p>
+        <p>Two sets drawn from the same pool of <strong>RF</strong> replicas <em>must</em> share a member whenever their sizes add up to more than the pool:
+        <strong><code>R + W &gt; RF</code></strong>. If they overlap, your read <em>always</em> touches a replica holding the latest write, so you read the latest
+        value — <strong>strong consistency</strong>. If <code>R + W ≤ RF</code>, the read set and write set can miss each other entirely, and you might read a
+        stale value — <strong>eventual consistency</strong>, but faster and more available. That's the whole dial. The named levels are just shorthand:</p>
+        <table class="algo-table">
+          <tr><th>Level</th><th>Replicas required</th><th>Use it when</th></tr>
+          <tr><td><code>ONE</code></td><td>1</td><td>Fastest, most available; fine for telemetry, logs, “good enough” reads.</td></tr>
+          <tr><td><code>QUORUM</code></td><td><code>floor(RF/2) + 1</code> (a majority)</td><td>The workhorse. <code>QUORUM</code> write + <code>QUORUM</code>
+          read gives <code>R + W &gt; RF</code> ⇒ strong consistency.</td></tr>
+          <tr><td><code>LOCAL_QUORUM</code></td><td>A majority <em>within the local data center</em></td><td>Multi-DC: strong-ish consistency without paying
+          cross-continent latency on every request.</td></tr>
+          <tr><td><code>ALL</code></td><td>RF (every replica)</td><td>Maximum consistency, zero tolerance for a downed replica — rarely worth it.</td></tr>
+        </table>
+        <p>With <code>RF = 3</code>, <code>QUORUM = 2</code>. So <code>W = QUORUM (2)</code> and <code>R = QUORUM (2)</code> gives <code>R + W = 4 &gt; 3</code> —
+        guaranteed overlap, strong reads — and still tolerates <em>one</em> node down (you only need 2 of 3). That combination is the sweet spot most teams reach
+        for. Drive the <strong>Quorum Dial</strong> above to <code>QUORUM/QUORUM</code> and watch the overlap cell light up; then set reads to <code>ONE</code> and
+        watch the guarantee vanish — faster, but now a read can miss the write.</p>
+        <div class="rule-box">
+          <code>R + W &gt; RF</code> ⇒ read and write sets <strong>overlap</strong> ⇒ every read sees the latest write (<strong>strong</strong>). <code>R + W ≤
+          RF</code> ⇒ they can miss ⇒ reads may be <strong>stale</strong> (eventual), but faster and more available. Consistency isn't a property of the database
+          here — it's a property of the <em>query</em>, and you choose it.
+        </div>
+      </section>
+
+      <section id="lsm">
+        <h2>The LSM Storage Engine: Why Writes Fly</h2>
+        <p>A traditional SQL database usually stores data in a <strong>B-tree</strong> (Day&nbsp;11): great for reads, but a write means finding the right page on
+        disk and updating it <em>in place</em> — a random disk seek and a read-modify-write. Cassandra inherits Bigtable's <strong>Log-Structured Merge tree
+        (LSM)</strong> instead, which is built on one insight: <strong>sequential writes are vastly faster than random writes</strong>, so never update in place —
+        only ever <em>append</em>.</p>
+        <div class="flow-box">
+          <div class="flow-step"><span class="n">1</span><div><strong>Commit log (append).</strong> The mutation is appended to a sequential, on-disk commit log.
+          If the node crashes a millisecond later, the write survives and is replayed on restart. Appending to the end of a file is about the fastest thing a disk
+          can do.</div></div>
+          <div class="flow-step"><span class="n">2</span><div><strong>Memtable (in RAM).</strong> The mutation is also applied to an in-memory, sorted structure
+          — the <strong>memtable</strong>. Reads and writes to it are instant. Multiple writes to the same key just overwrite in memory; nothing hits disk
+          yet.</div></div>
+          <div class="flow-step"><span class="n">3</span><div><strong>Flush → SSTable (immutable).</strong> When the memtable grows past a threshold, it is
+          <strong>flushed</strong> to disk as a <strong>Sorted String Table (SSTable)</strong> — a file of key→value entries sorted by key, written once and
+          <em>never modified again</em>. The commit log for those mutations can now be discarded.</div></div>
+          <div class="flow-step"><span class="n">4</span><div><strong>Compaction (merge).</strong> Over time you accumulate many SSTables, and the same key may
+          appear in several (with different timestamps). A background <strong>compaction</strong> merges SSTables into fewer, larger ones — keeping only the
+          <em>newest</em> value per key and physically dropping deleted rows. This reclaims space and keeps reads fast.</div></div>
+        </div>
+        <h3>Deletes are writes too: tombstones</h3>
+        <p>Because SSTables are immutable, you can't erase a row in place. Instead a delete writes a <strong>tombstone</strong> — a special marker that says “this
+        key is deleted as of timestamp T.” On read, a tombstone newer than any value means the row is gone; compaction eventually purges both the tombstone and
+        the dead data (after a grace period, so a resurrected node can't un-delete). Tombstones are a classic trap: delete-heavy workloads pile up tombstones that
+        slow reads to a crawl.</p>
+        <h3>The read path: harder, and why bloom filters matter</h3>
+        <p>A read can't just look in one place. The newest value for a key might be in the memtable, or in <em>any</em> SSTable, so a read must potentially merge
+        across all of them and pick the newest timestamp. That's expensive — so Cassandra front-loads shortcuts: a per-SSTable <strong>bloom filter</strong>
+        (Day&nbsp;36) answers “could this key be in this file?” in O(1); if it says <em>no</em>, the file is skipped entirely with <strong>zero disk reads</strong>.
+        A partition index and key cache narrow the rest. The pattern to remember: <strong>writes are append-only and fast; reads do the merging work, and bloom
+        filters keep that work small.</strong> Run the <strong>LSM Storage Engine</strong> widget above — write a few keys, flush twice, then read a key and watch
+        the SSTables that can't hold it get skipped.</p>
+        <div class="rule-box">
+          Write path: <code>commit log (append) → memtable (RAM) → flush → immutable SSTable → compaction merges</code>. Nothing is ever updated in place, so
+          writes are sequential and fast. Read path: <code>memtable + bloom-filtered SSTables → merge by newest timestamp</code>. Deletes are
+          <strong>tombstones</strong>, not erasures — and too many of them poison reads.
+        </div>
+
+        <div class="diagram-box">
+          <svg id="lsm-diagram" width="880" height="420" viewBox="0 0 880 420"></svg>
+          <div class="diagram-caption">The LSM engine: a write appends to the commit log and updates the memtable; a full memtable flushes to an immutable, sorted SSTable; compaction merges SSTables keeping the newest value per key; a read merges the memtable with SSTables, using bloom filters to skip files that can't hold the key.</div>
+        </div>
+      </section>
+
+      <section id="heal">
+        <h2>Self-Healing: Staying In Sync Without a Boss</h2>
+        <p>A masterless ring that accepts writes even while nodes are down <em>will</em> drift out of sync — some replicas miss writes. Cassandra never relies on
+        a leader to fix this; instead it has three layers of self-healing, each of which you already met in pieces earlier in the course.</p>
+        <div class="pillar-grid">
+          <div class="pillar-card avail"><h4>📬 Hinted handoff</h4><p>If a replica is down when a write arrives, the coordinator stores a <strong>hint</strong>
+          (“replica X owes this mutation”) and replays it when X comes back. Short outages heal automatically with no manual step — the write wasn't lost, just
+          deferred.</p></div>
+          <div class="pillar-card conf"><h4>🔧 Read repair</h4><p>On a read that contacts several replicas, if their values disagree, Cassandra returns the newest
+          and <strong>quietly writes the correct value back</strong> to the stale replicas in the background. Frequently-read data heals itself as a side effect of
+          being read.</p></div>
+          <div class="pillar-card integ"><h4>🌳 Anti-entropy repair</h4><p>For data that's rarely read, a periodic <strong>repair</strong> compares replicas using
+          <strong>Merkle trees</strong> (Day&nbsp;37): each builds a hash tree of its data and they compare roots, then branches, exchanging only the ranges that
+          actually differ — cheap reconciliation at scale.</p></div>
+        </div>
+        <p>Underpinning all of it is <strong>gossip</strong> (Day&nbsp;37): every second, each node exchanges state with a few random peers — who's up, who's
+        down, which tokens they own. Within seconds the whole ring agrees on membership, with no central registry to fail. And for the rare case where you need a
+        genuine compare-and-set (“create this account only if it doesn't exist”), Cassandra offers <strong>lightweight transactions</strong> using Paxos
+        (Day&nbsp;31) — correct, but slow, so you reserve them for the few operations that truly need linearizability.</p>
+      </section>
+
+      <section id="model2">
+        <h2>Data Modelling: Query First, Denormalize Always</h2>
+        <p>Here is where engineers coming from SQL get hurt. In a relational database you model the <em>data</em> (normalize into tidy tables) and then write
+        whatever queries you like, letting joins stitch things together. In Cassandra you do the <strong>opposite</strong>: you start from the <em>queries</em> you
+        must serve and design tables so each query reads <strong>one partition, in order, with no join</strong>. There are no joins, and ad-hoc queries are not
+        welcome — the data model <em>is</em> the query plan.</p>
+        <h3>Partition key vs. clustering key</h3>
+        <p>A Cassandra primary key has two parts. The <strong>partition key</strong> decides <em>which node</em> (which ring position) the row lives on — all rows
+        with the same partition key sit together on the same replicas. The <strong>clustering key(s)</strong> decide the <em>sort order within that partition</em>.
+        So <code>PRIMARY KEY ((user_id), message_time)</code> means “store all of a user's messages together, sorted by time” — and “get a user's latest 20
+        messages” becomes a single, blisteringly fast read of one partition's first 20 rows. That's the whole art: <strong>pick a partition key so your hot query
+        is one partition, and a clustering key so the rows are already in the order you want.</strong></p>
+        <div class="rule-box">
+          Model by <strong>query</strong>, not by data. <code>partition key</code> = which node / which group of rows live together; <code>clustering
+          key</code> = the sort order inside that partition. One query → one partition → no join. If two queries need different groupings, you
+          <strong>duplicate</strong> the data into two tables — denormalization is normal and expected here, because disk is cheap and a fast read is not.
+        </div>
+        <h3>The two sins of partition design</h3>
+        <p>Two failures dominate real outages. A <strong>hot partition</strong> is a partition key so popular that one set of replicas takes all the traffic
+        (e.g. partitioning by <code>country</code> when 80% of users are in one country) — the ring is balanced but the <em>load</em> isn't. An
+        <strong>unbounded partition</strong> is a partition key that never stops growing (e.g. all events ever, under one key) until that partition is gigabytes
+        and reads time out. The fix for both is a <strong>composite / bucketed partition key</strong>: add a time bucket or a shard id (e.g.
+        <code>((sensor_id, day), reading_time)</code>) so partitions stay bounded and spread out.</p>
+      </section>
+
+      <section id="tradeoffs">
+        <h2>The Hard Parts</h2>
+        <div class="pillar-grid">
+          <div class="pillar-card amber"><h4>🎚️ Consistency you must reason about</h4><p>Tunability is power <em>and</em> a footgun. Choose the wrong R/W levels
+          and you either read stale data silently or lose the availability you adopted Cassandra for. There's no safety net telling you <code>R + W ≤ RF</code> —
+          you must know the arithmetic for every query.</p></div>
+          <div class="pillar-card conf"><h4>🪦 Tombstones &amp; delete-heavy workloads</h4><p>Deletes don't free space immediately; they write tombstones that
+          linger and slow reads until compaction purges them. Queues, TTL churn, and “delete then re-insert” patterns can make a table unreadable. Cassandra is
+          happiest when data is mostly <em>appended</em>, not churned.</p></div>
+          <div class="pillar-card integ"><h4>🔍 No joins, no ad-hoc queries</h4><p>Everything must be designed for in advance. A new query you didn't model may be
+          impossible without a new table and a backfill. <code>ALLOW FILTERING</code> will technically run an un-modelled query — by scanning the cluster — and is
+          almost always a mistake in production.</p></div>
+          <div class="pillar-card avail"><h4>⚙️ Operational weight</h4><p>Repairs, compaction strategy tuning, JVM/heap management, and keeping clusters balanced
+          are real, ongoing work. Cassandra rewards scale; at <em>small</em> scale its complexity rarely pays for itself over a well-indexed relational
+          database.</p></div>
+        </div>
+        <p>So the honest verdict (and the thing an interviewer wants to hear): Cassandra is a <strong>brilliant specialist</strong>. Reach for it when you have a
+        <em>write-heavy</em>, <em>availability-critical</em> workload with <em>known, partition-friendly access patterns</em> at <em>large scale</em> — time
+        series, event logs, message/order histories, feeds, IoT telemetry. Reach for something else when you need rich ad-hoc queries, joins, strong
+        multi-row transactions, or you're simply not big enough to need a ring. “Use the right tool” isn't a cop-out here; it's the entire lesson.</p>
+      </section>
+
+      <section id="palace">
+        <h2>Memory Palace</h2>
+        <p>Walk out of Day&nbsp;51's <strong>grand department store</strong> and into the <strong>ring city</strong> that stores its order history. The city is a
+        perfect circle of <strong>identical gatekeepers with no king</strong> (masterless ring) — you hand your parcel to <em>whoever</em> you reach first (any
+        node is a <strong>coordinator</strong>), and they walk it to the gatekeeper whose <strong>slice of addresses</strong> matches (consistent hashing,
+        Day&nbsp;14), dropping <strong>copies with the next few gatekeepers clockwise</strong> (replication factor). You decide the care: trust the
+        <strong>first</strong> who says “got it,” or a <strong>majority</strong>, or <strong>all</strong> — and if the number you demand for a write plus the
+        number for a read is <strong>more than the copies</strong>, the two groups must share a gatekeeper, so your read sees the latest parcel
+        (<code>R + W &gt; RF</code>). Inside each gatehouse, incoming parcels are first <strong>scribbled into a logbook</strong> (commit log) and stacked on a
+        <strong>desk</strong> (memtable); when the desk is full the stack is <strong>boxed and sealed, never reopened</strong> (immutable SSTable), and now and
+        then a clerk <strong>merges the sealed boxes</strong> into fewer, throwing out crossed-out entries (compaction + tombstones). Gatekeepers
+        <strong>whisper constantly</strong> about who's awake (gossip, Day&nbsp;37), a neighbour <strong>hands over parcels</strong> a napping gatekeeper missed
+        (hinted handoff), and periodically they <strong>compare fingerprints</strong> of their records and swap only the differences (Merkle-tree repair,
+        Day&nbsp;37). A city of equals that never refuses a parcel — that's Cassandra.</p>
+        <p>Signpost ahead — <strong>Day&nbsp;53: MongoDB Deep Dive</strong>: the opposite personality. Where Cassandra is a leaderless ring built for writes and
+        availability, MongoDB is a <em>document</em> database with a <em>leader</em> (a replica-set primary) and flexible JSON-like records. Comparing the two is
+        the fastest way to feel what Cassandra's masterless design really bought — and really cost.</p>
+      </section>
+
+      <section id="graph">
+        <h2>Connection Graph</h2>
+        <div class="graph-row">
+          <span class="graph-node dim">Design: E-commerce Platform (Day 51)</span><span class="graph-arrow">→</span>
+          <span class="graph-node">Cassandra Deep Dive (today)</span><span class="graph-arrow">→</span>
+          <span class="graph-node dim">MongoDB Deep Dive (Day 53)</span>
+        </div>
+        <div class="graph-row" style="margin-top:.5rem;">
+          <span class="graph-node">Today builds on…</span><span class="graph-arrow">→</span>
+          <span class="graph-node dim">SQL vs NoSQL (Day 8)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">ACID (Day 9)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">CAP / PACELC (Day 10)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Indexing / B-trees (Day 11)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Replication (Day 12)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Partitioning &amp; Sharding (Day 13)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Consistent Hashing (Day 14)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Paxos (Day 31)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Bloom Filters (Day 36)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Merkle Trees &amp; Gossip (Day 37)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Design: Key-Value Store (Day 39)</span>
+        </div>
+        <p>Today is the first of Week&nbsp;8's <strong>Advanced Storage</strong> deep dives, and it's where a dozen earlier ideas finally click together into one
+        real system. The ring is <strong>consistent hashing (Day&nbsp;14)</strong> made physical, with <strong>replication (Day&nbsp;12)</strong> and
+        <strong>partitioning (Day&nbsp;13)</strong> as its two axes. Its “AP, tunable” stance is <strong>CAP/PACELC (Day&nbsp;10)</strong> turned into a knob, and
+        its deliberate rejection of <strong>ACID multi-row transactions (Day&nbsp;9)</strong> is exactly what <strong>SQL vs NoSQL (Day&nbsp;8)</strong> set up.
+        The storage engine leans on <strong>B-tree intuition (Day&nbsp;11)</strong> by contrast and on <strong>bloom filters (Day&nbsp;36)</strong> to make reads
+        bearable; self-healing is <strong>gossip + Merkle trees (Day&nbsp;37)</strong> wholesale, and lightweight transactions borrow <strong>Paxos
+        (Day&nbsp;31)</strong>. Most of all, Cassandra <em>is</em> the production descendant of the <strong>Dynamo-style key-value store you designed on
+        Day&nbsp;39</strong>. Next, <strong>Day&nbsp;53</strong> contrasts it with MongoDB's leader-based document model.</p>
+      </section>
+
+      <section id="mistakes">
+        <h2>Common Mistakes &amp; Misconceptions</h2>
+        <table class="algo-table">
+          <tr><th>The misconception</th><th>The reality</th></tr>
+          <tr><td>"Cassandra is just a faster SQL database."</td><td>It's a <strong>wide-column, query-first</strong> store with <strong>no joins</strong> and no
+          ad-hoc queries. Model your tables from your queries; expect to <strong>duplicate data</strong> across tables.</td></tr>
+          <tr><td>"It has a primary/leader node like normal databases."</td><td>It's <strong>masterless</strong>. Every node is equal and any node can coordinate
+          any write — that's the whole point, and why it stays writable through failures.</td></tr>
+          <tr><td>"Set RF = 3 and you have strong consistency."</td><td>RF is just how many <em>copies</em> exist. Consistency depends on the <strong>R and W
+          levels</strong>: you only get strong reads when <code>R + W &gt; RF</code>.</td></tr>
+          <tr><td>"Deleting data frees space right away."</td><td>Deletes write <strong>tombstones</strong>; space is reclaimed only at compaction, after a grace
+          period. Delete-heavy workloads can drown reads in tombstones.</td></tr>
+          <tr><td>"Reads are as cheap as writes."</td><td>Backwards. <strong>Writes</strong> are append-only and fast; <strong>reads</strong> merge the memtable
+          and many SSTables (bloom filters help, but reads are the harder path).</td></tr>
+          <tr><td>"Use <code>ALLOW FILTERING</code> to run the query I forgot to model."</td><td>That scans the cluster and will fall over in production. If you
+          need a new access pattern, make a new <strong>table</strong> modelled for it.</td></tr>
+          <tr><td>"Any column can be the partition key."</td><td>A bad key gives <strong>hot partitions</strong> (one node overloaded) or <strong>unbounded
+          partitions</strong> (one partition grows forever). Bucket/compose the key so partitions stay balanced and bounded.</td></tr>
+          <tr><td>"Cassandra is the right default database."</td><td>It's a <strong>specialist</strong> for write-heavy, available, large-scale, known-query
+          workloads. For joins, ad-hoc analytics, transactions, or small scale, a relational database usually wins.</td></tr>
+        </table>
+      </section>
+
+      <section id="recall">
+        <h2>Active Recall</h2>
+        <div class="recall-box">
+          <div class="recall-q recall-toggle">❓ (1) What single architectural choice makes Cassandra “always writable,” and what does it cost? (2) With
+          <code>RF = 3</code>, which read/write levels give you strong consistency <em>and</em> survive one node going down, and why does it work? (3) Why are
+          Cassandra writes so fast, and why are reads harder — what one structure keeps reads from touching every file? (click to reveal)</div>
+          <div class="recall-answer"><strong>(1) Masterless (leaderless) design.</strong> There is no single leader that owns writes, so no node's death can stop
+          the cluster accepting a write — any node can coordinate any write. The cost is <strong>consistency simplicity</strong>: with no single source of truth,
+          replicas can diverge, so you must reason about R/W levels per query and lean on hinted handoff, read repair and anti-entropy to reconcile. You also give
+          up joins, ad-hoc queries, and easy multi-row transactions.
+          <br><br><strong>(2) <code>QUORUM</code> write + <code>QUORUM</code> read.</strong> With <code>RF = 3</code>, <code>QUORUM = 2</code>, so
+          <code>R + W = 2 + 2 = 4 &gt; 3 = RF</code>. Because the two sets of 2 are drawn from the same 3 replicas and total more than 3, they <strong>must share at
+          least one replica</strong> — and that shared replica has the latest write, so the read sees it. It also tolerates one node down, since you only need 2 of
+          the 3 replicas for either operation.
+          <br><br><strong>(3) Writes = append-only (LSM).</strong> A write just appends to the commit log and updates an in-memory memtable — no random seek, no
+          in-place update, no lock. The memtable later flushes to an <strong>immutable, sorted SSTable</strong>; compaction merges SSTables in the background.
+          Reads are harder because the newest value for a key may live in the memtable or <em>any</em> SSTable, so a read must merge across them by timestamp. The
+          structure that saves reads is the per-SSTable <strong>bloom filter</strong> (Day&nbsp;36): it answers “could this key be here?” in O(1) and lets a read
+          skip files that definitely don't contain the key, with zero disk I/O.</div>
+        </div>
+      </section>
+
+      <section id="realworld">
+        <h2>Real-World Engineering</h2>
+        <div class="realworld-grid">
+          <div class="realworld-card"><div class="rw-company">🎬 Netflix</div><p>One of the largest Cassandra users on earth — thousands of nodes storing viewing
+          history, playback state and personalization data. The write-heavy, always-available, multi-region profile is the canonical Cassandra workload, and
+          Netflix open-sourced tooling (Priam) to operate it at that scale.</p></div>
+          <div class="realworld-card"><div class="rw-company">💬 Discord</div><p>Stores <em>trillions</em> of messages. Discord's engineering posts are a classic
+          case study: they bucket message partitions by time to avoid <strong>unbounded partitions</strong>, and later moved to ScyllaDB (a C++ Cassandra-API
+          rewrite) — but the data model is pure Cassandra: partition by channel + time bucket, cluster by message id.</p></div>
+          <div class="realworld-card"><div class="rw-company">🍎 Apple</div><p>Runs one of the biggest fleets anywhere — reportedly well over a hundred thousand
+          Cassandra nodes across many clusters, backing iCloud and other services. Proof that the masterless ring genuinely scales to planet size when the
+          workload fits.</p></div>
+          <div class="realworld-card"><div class="rw-company">🚗 Uber</div><p>Uses Cassandra for high-write, low-latency workloads like trip and real-time state
+          data across data centers, leaning on <code>LOCAL_QUORUM</code> to keep reads fast within a region while replicating globally for resilience.</p></div>
+        </div>
+      </section>
+
+      <section id="flashcards">
+        <h2>Flashcards (Spaced Repetition)</h2>
+        <div class="flashcard">
+          <div class="fc-q">Q: In one sentence, what <em>is</em> Cassandra?</div>
+          <div class="fc-a">A: A <strong>masterless (leaderless) ring</strong> of equal nodes — Amazon Dynamo's availability machinery (consistent hashing,
+          replication, tunable quorums) on top of Google Bigtable's <strong>wide-column data model</strong> and <strong>LSM storage engine</strong> — built to
+          stay <strong>always writable</strong> and scale writes horizontally, letting you dial consistency per query.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: State and explain the <code>R + W &gt; RF</code> rule.</div>
+          <div class="fc-a">A: Every row has <strong>RF</strong> copies. A write waits for <strong>W</strong> acks, a read for <strong>R</strong> answers. If
+          <code>R + W &gt; RF</code>, the read set and write set are drawn from RF replicas but total more than RF, so they <strong>must overlap</strong> — the read
+          touches a replica with the latest write ⇒ <strong>strong consistency</strong>. If <code>R + W ≤ RF</code>, they can miss ⇒ reads may be stale, but
+          faster/more available.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: Walk the LSM write path, and say why writes are fast.</div>
+          <div class="fc-a">A: Append the mutation to the <strong>commit log</strong> (durability) and update the in-memory <strong>memtable</strong>; when the
+          memtable fills, <strong>flush</strong> it to an immutable, sorted <strong>SSTable</strong>; a background <strong>compaction</strong> merges SSTables,
+          keeping the newest value per key. Writes are fast because they're <strong>append-only</strong> — no random seek, no in-place update, no read-modify-write,
+          no lock.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: Why is a read harder than a write, and what makes it bearable?</div>
+          <div class="fc-a">A: The newest value for a key may be in the memtable or in <em>any</em> SSTable, so a read may merge across many files and pick the
+          newest timestamp. A per-SSTable <strong>bloom filter</strong> (Day&nbsp;36) answers “could this key be here?” in O(1) and lets the read
+          <strong>skip</strong> files that can't contain the key with zero disk I/O; partition indexes and caches narrow the rest.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: Partition key vs. clustering key — what does each control?</div>
+          <div class="fc-a">A: The <strong>partition key</strong> picks the ring position / which replicas store the row (all rows with the same partition key live
+          together); the <strong>clustering key</strong> sets the <strong>sort order within that partition</strong>. Model tables so each query reads
+          <strong>one partition in the order you need, with no join</strong> — and watch out for <strong>hot</strong> and <strong>unbounded</strong>
+          partitions.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+      </section>
+
+      <section id="practice">
+        <h2>Memory Test — Answer Without Looking Up</h2>
+        <ul class="memtest-list">
+          <li>What is the one architectural choice that defines Cassandra, and what three capabilities flow from it?</li>
+          <li>Trace a write from the client to disk. Who is the coordinator, what does W control, and what happens if a replica is down?</li>
+          <li>State <code>R + W &gt; RF</code> and prove <em>why</em> overlap guarantees a fresh read. For RF=3, give the levels for strong + one-node-tolerant.</li>
+          <li>Explain the LSM write path and why writes are fast. What is an SSTable, and why is it immutable?</li>
+          <li>Why is a read harder than a write, and exactly what does a bloom filter let you avoid?</li>
+          <li>What is a tombstone, why does it exist, and how can tombstones ruin a table?</li>
+          <li>Name Cassandra's three self-healing mechanisms and what each one fixes.</li>
+          <li>Give one good use case and one bad use case for Cassandra, and justify each in one line.</li>
+        </ul>
+      </section>
+
+      <section id="takeaway">
+        <div class="takeaway-box">
+          If you remember one thing: <strong>Cassandra is a ring of equals with no king — a masterless, always-writable store that scales writes and hands you the
+          consistency knob per query.</strong> Data is spread by <strong>consistent hashing</strong> (with virtual nodes) and replicated to <strong>RF</strong>
+          nodes; a write lands on any node (the coordinator) and waits for <strong>W</strong> acks, a read for <strong>R</strong> — and the golden rule
+          <code>R + W &gt; RF</code> is what buys you a guaranteed-fresh read when you want one. Writes fly because the storage engine is an <strong>LSM tree</strong>:
+          append to a commit log, update a memtable, flush to immutable sorted <strong>SSTables</strong>, compact later — never update in place. Reads are the
+          harder path, merging many files, with <strong>bloom filters</strong> skipping the ones that can't hold the key; deletes are <strong>tombstones</strong>,
+          not erasures. The ring heals itself with <strong>hinted handoff, read repair, and Merkle-tree anti-entropy</strong> over a <strong>gossip</strong>
+          backbone. Model <strong>query-first</strong> and denormalize; it's a brilliant specialist, not a default. Next, <strong>Day 53 — MongoDB Deep Dive</strong>:
+          a leader-based document database whose opposite trade-offs throw Cassandra's choices into sharp relief.
+        </div>
+      </section>
+
+      <div class="page-nav">
+        <a href="day-51.html">← Day 51: Design an E-commerce Platform</a>
+        <a href="day-53.html" class="coming-soon-link">Day 53: MongoDB Deep Dive →</a>
+      </div>
+
+    </main>
+  </div>
+</div>
+
+<footer class="footer">
+  <div class="container footer-inner">
+    <span>System Design Mastery &copy; 2026</span>
+    <span>Day 52 of 90 — Cassandra Deep Dive</span>
+    <a href="../index.html">← Back to Course</a>
+  </div>
+</footer>
+
+<!-- Roughjs for Excalidraw-style diagrams -->
+<script src="https://unpkg.com/roughjs@4.6.6/bundled/rough.js"></script>
+<script src="../assets/progress.js"></script>
+<script src="../assets/lesson-interactive.js"></script>
+<script>
+(function(){
+  "use strict";
+  function $(id){ return document.getElementById(id); }
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  mode toggle (Quorum Dial  ‖  LSM Storage Engine)
+  // ══════════════════════════════════════════════════════════════════════
+  Array.prototype.forEach.call(document.querySelectorAll('#mode-toggle button'), function(btn){
+    btn.addEventListener('click', function(){
+      var mode = btn.getAttribute('data-mode');
+      Array.prototype.forEach.call(document.querySelectorAll('#mode-toggle button'), function(b){
+        b.classList.toggle('active', b === btn);
+      });
+      $('panel-quorum').classList.toggle('active', mode === 'quorum');
+      $('panel-lsm').classList.toggle('active', mode === 'lsm');
+    });
+  });
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  WIDGET 1 — THE QUORUM DIAL
+  // ══════════════════════════════════════════════════════════════════════
+  var qRF = $('q-rf'), qW = $('q-w'), qR = $('q-r'), qDown = $('q-down');
+
+  function qmaj(rf){ return Math.floor(rf/2) + 1; }
+
+  function applyPreset(name){
+    var rf = +qRF.value;
+    if (name === 'fast'){ qW.value = 1; qR.value = 1; }
+    else if (name === 'quorum'){ qW.value = qmaj(rf); qR.value = qmaj(rf); }
+    else if (name === 'writeall'){ qW.value = rf; qR.value = 1; }
+    else if (name === 'readall'){ qW.value = 1; qR.value = rf; }
+    Array.prototype.forEach.call(document.querySelectorAll('#q-presets .scenario-pill'), function(b){
+      b.classList.toggle('active', b.getAttribute('data-preset') === name);
+    });
+    renderQuorum();
+  }
+
+  function renderQuorum(){
+    var rf = +qRF.value;
+    // keep W, R, down within [.., rf]
+    qW.max = rf; qR.max = rf; qDown.max = rf;
+    var w = Math.min(+qW.value, rf);
+    var r = Math.min(+qR.value, rf);
+    var down = Math.min(+qDown.value, rf);
+    qW.value = w; qR.value = r; qDown.value = down;
+
+    $('q-rf-val').textContent = rf;
+    $('q-w-val').textContent = w;
+    $('q-r-val').textContent = r;
+    $('q-down-val').textContent = down;
+
+    var alive = rf - down;
+    var strong = (r + w > rf);
+    var writeOK = alive >= w;
+    var readOK  = alive >= r;
+
+    // ── node pips (RF replicas; last `down` are offline) ──
+    var ring = $('q-ring'); ring.innerHTML = '';
+    for (var i = 0; i < rf; i++){
+      var isDown = i >= alive;
+      var pip = document.createElement('div');
+      pip.className = 'node-pip' + (isDown ? ' down' : '');
+      pip.innerHTML = '<span class="np-ico">' + (isDown ? '💤' : '🟢') + '</span><span class="np-lbl">' +
+                      (isDown ? 'DOWN' : 'N' + (i+1)) + '</span>';
+      ring.appendChild(pip);
+    }
+
+    // ── overlap bar: W from the left, R from the right, over RF cells ──
+    var bar = $('q-bar'); bar.innerHTML = '';
+    for (var c = 0; c < rf; c++){
+      var inW = c < w;              // write set = first W cells
+      var inR = c >= (rf - r);      // read set  = last R cells
+      var cell = document.createElement('div');
+      var cls = 'qcell', top = '', lbl = '';
+      if (inW && inR){ cls += ' both'; top = '✓'; lbl = 'R∩W'; }
+      else if (inW){ cls += ' w'; top = 'W'; lbl = 'write'; }
+      else if (inR){ cls += ' r'; top = 'R'; lbl = 'read'; }
+      else { top = '·'; lbl = 'copy'; }
+      cell.className = cls;
+      cell.innerHTML = '<span class="qc-top">' + top + '</span><span>' + lbl + '</span>';
+      bar.appendChild(cell);
+    }
+
+    // ── stat chips ──
+    $('q-sum').textContent = (r + w);
+    $('q-rf2').textContent = rf;
+    var consEl = $('q-cons');
+    consEl.textContent = strong ? 'Strong' : 'Eventual';
+    consEl.className = 'sv ' + (strong ? 'good' : 'warn');
+    var availEl = $('q-avail');
+    var canServe = writeOK && readOK;
+    availEl.textContent = canServe ? 'OK' : 'NO';
+    availEl.className = 'sv ' + (canServe ? 'good' : 'bad');
+
+    // ── verdict line ──
+    var st = $('q-status');
+    var msg, klass;
+    if (!writeOK && !readOK){
+      klass = 'bad';
+      msg = '🔴 Only <strong>' + alive + '</strong> of ' + rf + ' replicas are up — you need W=' + w + ' to write and R=' + r +
+            ' to read, so <strong>both fail</strong>. Lower the levels (or RF) to trade consistency for availability.';
+    } else if (!writeOK){
+      klass = 'bad';
+      msg = '🔴 Writes <strong>fail</strong>: only ' + alive + ' replicas up but W=' + w + ' required. ' +
+            'Reads still work. This is the price of a high write level under failure.';
+    } else if (!readOK){
+      klass = 'bad';
+      msg = '🔴 Reads <strong>fail</strong>: only ' + alive + ' replicas up but R=' + r + ' required. Writes still work.';
+    } else if (strong){
+      klass = 'ok';
+      msg = '✅ <strong>Strong consistency.</strong> R + W = ' + (r+w) + ' &gt; RF = ' + rf +
+            ', so the read set and write set <strong>overlap</strong> — every read is guaranteed to see the latest write' +
+            (down > 0 ? ', even with ' + down + ' node(s) down' : '') + '.';
+    } else {
+      klass = 'warn';
+      msg = '🟡 <strong>Eventual consistency.</strong> R + W = ' + (r+w) + ' ≤ RF = ' + rf +
+            ', so the read set and write set can <strong>miss each other</strong> — a read may return a stale value. ' +
+            'Faster and more available, but not guaranteed fresh.';
+    }
+    st.className = 'q-status ' + klass;
+    st.innerHTML = msg;
+  }
+
+  qRF.addEventListener('input', renderQuorum);
+  qW.addEventListener('input', function(){ clearPresetActive(); renderQuorum(); });
+  qR.addEventListener('input', function(){ clearPresetActive(); renderQuorum(); });
+  qDown.addEventListener('input', renderQuorum);
+  function clearPresetActive(){
+    Array.prototype.forEach.call(document.querySelectorAll('#q-presets .scenario-pill'), function(b){ b.classList.remove('active'); });
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('#q-presets .scenario-pill'), function(btn){
+    btn.addEventListener('click', function(){ applyPreset(btn.getAttribute('data-preset')); });
+  });
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  WIDGET 2 — THE LSM STORAGE ENGINE
+  // ══════════════════════════════════════════════════════════════════════
+  var MEM_LIMIT = 4;
+  var TOMB = '†deleted';           // tombstone marker
+  var KEYS = ['user:1', 'user:2', 'user:3', 'user:4', 'user:5'];
+  var ts = 0;                            // monotonic timestamp
+  var writesLogged = 0;
+  var memtable = {};                     // key -> {v, ts}
+  var ssts = [];                         // array of {id, data:{key->{v,ts}}}
+  var sstId = 0;
+
+  function lsmReset(){
+    ts = 0; writesLogged = 0; memtable = {}; ssts = []; sstId = 0;
+    $('lsm-trace').innerHTML = '';
+    setStatus('info', 'Write a few keys, flush, then read one back.');
+    renderLSM();
+  }
+  function setStatus(kind, html){
+    var el = $('lsm-status'); el.className = 'q-status ' + kind; el.innerHTML = html;
+  }
+
+  function memKeyCount(){ return Object.keys(memtable).length; }
+
+  function writeKey(k, isDelete){
+    ts++;
+    writesLogged++;
+    var v = isDelete ? TOMB : 'v' + ts;
+    memtable[k] = { v: v, ts: ts };
+    var trace = '📝 Appended to <b>commit log</b> (durable) and updated <b>memtable</b>: <b>' + k + '</b> = ' +
+                (isDelete ? '<span style="color:#fca5a5;">tombstone ✗</span>' : v) + ' @ts' + ts + '.';
+    if (memKeyCount() >= MEM_LIMIT){
+      flush(true);
+      trace += ' Memtable full → <b>flushed</b> to a new immutable SSTable.';
+    }
+    setStatus('ok', trace);
+    renderLSM();
+  }
+
+  function flush(silent){
+    if (memKeyCount() === 0){
+      if (!silent){ setStatus('warn', 'Memtable is empty — nothing to flush.'); }
+      return;
+    }
+    sstId++;
+    var snap = {};
+    Object.keys(memtable).forEach(function(k){ snap[k] = { v: memtable[k].v, ts: memtable[k].ts }; });
+    ssts.push({ id: sstId, data: snap });
+    memtable = {};
+    if (!silent){ setStatus('info', '⬇ Flushed the memtable to <b>SSTable-' + sstId + '</b> (immutable, sorted on disk). The memtable is now empty.'); }
+    renderLSM();
+  }
+
+  function compact(){
+    if (ssts.length < 2){
+      setStatus('warn', 'Need at least 2 SSTables to compact. Flush a couple first.');
+      return;
+    }
+    // merge newest-wins by timestamp, purge tombstones
+    var merged = {};
+    ssts.forEach(function(t){
+      Object.keys(t.data).forEach(function(k){
+        if (!merged[k] || t.data[k].ts > merged[k].ts){ merged[k] = { v: t.data[k].v, ts: t.data[k].ts }; }
+      });
+    });
+    var purged = 0, kept = {};
+    Object.keys(merged).forEach(function(k){
+      if (merged[k].v === TOMB){ purged++; }           // tombstone purged at compaction
+      else { kept[k] = merged[k]; }
+    });
+    var n = ssts.length;
+    sstId++;
+    ssts = [{ id: sstId, data: kept }];
+    setStatus('ok', '🧹 Compacted <b>' + n + ' SSTables → 1</b> (SSTable-' + sstId + '): kept the newest value per key' +
+      (purged ? ' and <b>purged ' + purged + ' tombstone(s)</b>' : '') + '. Fewer files ⇒ faster reads.');
+    renderLSM();
+  }
+
+  function readKey(k){
+    var trace = $('lsm-trace'); trace.innerHTML = '';
+    function line(html){ var s = document.createElement('span'); s.className = 'rt'; s.innerHTML = html; trace.appendChild(s); }
+
+    // clear scan highlights
+    renderLSM();
+    line('🔎 Reading <b>' + k + '</b> — check memtable first, then SSTables newest→oldest.');
+
+    // 1. memtable
+    if (memtable[k]){
+      var hitv = memtable[k].v === TOMB;
+      line('✅ Found in <b>memtable</b> (newest possible) @ts' + memtable[k].ts + '.');
+      finishRead(k, memtable[k], 'memtable', hitv);
+      return;
+    }
+    line('· Not in memtable.');
+
+    // 2. SSTables newest -> oldest, bloom filter skips
+    var found = null, foundFrom = null;
+    for (var i = ssts.length - 1; i >= 0; i--){
+      var t = ssts[i];
+      var box = document.querySelector('.sst-box[data-sid="' + t.id + '"]');
+      if (t.data[k]){
+        if (box){ box.classList.add('scanned'); }
+        line('🟡 Bloom filter for <b>SSTable-' + t.id + '</b> says “maybe” → read it → <b>found</b> @ts' + t.data[k].ts + '. Stop (this is the newest on disk).');
+        found = t.data[k]; foundFrom = 'SSTable-' + t.id;
+        break;
+      } else {
+        if (box){ box.classList.add('skipped'); }
+        line('⏭️ Bloom filter for <b>SSTable-' + t.id + '</b> says “no” → <b>skip</b> (zero disk reads).');
+      }
+    }
+
+    if (found){ finishRead(k, found, foundFrom, found.v === TOMB); }
+    else {
+      line('🚫 Not found in any SSTable.');
+      setStatus('warn', '🚫 <b>' + k + '</b> not found — no live value anywhere. (Bloom filters skipped the files that couldn\'t hold it.)');
+    }
+  }
+
+  function finishRead(k, rec, from, isTomb){
+    if (isTomb){
+      setStatus('bad', '🪦 <b>' + k + '</b> resolves to a <b>tombstone</b> (deleted @ts' + rec.ts + ' in ' + from + ') → returned as <b>not found</b>.');
+    } else {
+      setStatus('ok', '✅ Read <b>' + k + '</b> = <b>' + rec.v + '</b> (newest, from ' + from + '). The merge picked the highest timestamp.');
+    }
+    // highlight the hit row
+    var sel = document.querySelectorAll('.kv-row[data-k="' + cssEsc(k) + '"]');
+    Array.prototype.forEach.call(sel, function(el){ el.classList.add('hit'); });
+  }
+  function cssEsc(s){ return s.replace(/([^a-zA-Z0-9_-])/g, '\\$1'); }
+
+  function kvRows(dataObj){
+    var keys = Object.keys(dataObj).sort();
+    if (!keys.length) return '<div class="kv-empty">— empty —</div>';
+    return keys.map(function(k){
+      var rec = dataObj[k];
+      var tomb = rec.v === TOMB;
+      return '<div class="kv-row' + (tomb ? ' tomb' : '') + '" data-k="' + k + '">' +
+             '<span class="kvk">' + k + '</span>' +
+             '<span class="kvv">' + (tomb ? '✗ tombstone' : rec.v) + ' · ts' + rec.ts + '</span></div>';
+    }).join('');
+  }
+
+  function renderLSM(){
+    $('lsm-writes').textContent = writesLogged;
+    $('lsm-memn').textContent = memKeyCount() + '/' + MEM_LIMIT;
+    $('lsm-sstn').textContent = ssts.length;
+    $('lsm-memfill').style.width = Math.min(100, (memKeyCount() / MEM_LIMIT) * 100) + '%';
+    $('lsm-mem').innerHTML = kvRows(memtable);
+
+    var stack = $('lsm-ssts');
+    if (!ssts.length){ stack.innerHTML = '<div class="kv-empty">— no SSTables yet (flush the memtable) —</div>'; return; }
+    // newest on top
+    var html = '';
+    for (var i = ssts.length - 1; i >= 0; i--){
+      var t = ssts[i];
+      html += '<div class="sst-box" data-sid="' + t.id + '">' +
+                '<div class="sst-head"><span>💽 SSTable-' + t.id + (i === ssts.length-1 ? ' (newest)' : '') + '</span>' +
+                '<span class="sst-imm">immutable</span></div>' + kvRows(t.data) + '</div>';
+    }
+    stack.innerHTML = html;
+  }
+
+  // build the write/read key buttons
+  (function buildKeyButtons(){
+    var wb = $('lsm-write-btns');
+    KEYS.forEach(function(k){
+      var b = document.createElement('button');
+      b.className = 'kb'; b.textContent = '+ ' + k;
+      b.addEventListener('click', function(){ writeKey(k, false); });
+      wb.appendChild(b);
+    });
+    var del = document.createElement('button');
+    del.className = 'kb'; del.style.borderColor = '#fb718555'; del.style.color = '#fca5a5';
+    del.textContent = '🗑 delete user:1';
+    del.addEventListener('click', function(){ writeKey('user:1', true); });
+    wb.appendChild(del);
+
+    var rb = $('lsm-read-btns');
+    KEYS.forEach(function(k){
+      var b = document.createElement('button');
+      b.className = 'kb'; b.textContent = '🔎 ' + k;
+      b.addEventListener('click', function(){ readKey(k); });
+      rb.appendChild(b);
+    });
+  })();
+
+  $('lsm-flush').addEventListener('click', function(){ flush(false); });
+  $('lsm-compact').addEventListener('click', compact);
+  $('lsm-reset').addEventListener('click', lsmReset);
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  roughjs (Excalidraw-style) diagrams
+  // ══════════════════════════════════════════════════════════════════════
+  var NS = 'http://www.w3.org/2000/svg';
+  function makeTxt(svg, x, y, text, color, size, weight, mono, anchor){
+    var t = document.createElementNS(NS, 'text');
+    t.setAttribute('x', x); t.setAttribute('y', y);
+    t.setAttribute('text-anchor', anchor || 'middle');
+    t.setAttribute('fill', color);
+    t.setAttribute('font-size', size);
+    if (weight) t.setAttribute('font-weight', weight);
+    t.setAttribute('font-family', mono ? "'JetBrains Mono',monospace" : "'Inter',system-ui,sans-serif");
+    t.textContent = text;
+    svg.appendChild(t);
+    return t;
+  }
+  function arrow(svg, rs, x1, y1, x2, y2, col, dash){
+    var ang = Math.atan2(y2 - y1, x2 - x1);
+    var opt = { stroke:col, strokeWidth:1.6, roughness:0.9 };
+    if (dash) opt.strokeLineDash = [5,5];
+    svg.appendChild(rs.line(x1, y1, x2, y2, opt));
+    svg.appendChild(rs.line(x2, y2, x2 - 10*Math.cos(ang - 0.4), y2 - 10*Math.sin(ang - 0.4), { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+    svg.appendChild(rs.line(x2, y2, x2 - 10*Math.cos(ang + 0.4), y2 - 10*Math.sin(ang + 0.4), { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+  }
+
+  // ── DIAGRAM 1: the ring city of equal gatekeepers ────────────────────
+  function drawAnchorDiagram(){
+    var svg = $('anchor-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+    var cx = 440, cy = 250, R = 150;
+
+    makeTxt(svg, 440, 28, 'THE RING CITY — A CIRCLE OF EQUAL GATEKEEPERS', '#e2e8f0', 15, 800);
+    makeTxt(svg, 440, 48, 'no king · any node takes a write · copies ride clockwise · they gossip & self-heal', '#94a3b8', 10, 600);
+
+    // center "no king"
+    svg.appendChild(rs.circle(cx, cy, 108, { stroke:'#fb7185', strokeWidth:1.6, roughness:1.2, fill:'#fb718508', fillStyle:'solid' }));
+    makeTxt(svg, cx, cy - 8, '🚫 NO KING', '#fca5a5', 13, 800);
+    makeTxt(svg, cx, cy + 12, 'every node', '#cbd5e1', 10, 700);
+    makeTxt(svg, cx, cy + 28, 'is equal', '#cbd5e1', 10, 700);
+
+    // 6 nodes around the ring
+    var n = 6, pts = [];
+    for (var i = 0; i < n; i++){
+      var a = (-90 + i * (360/n)) * Math.PI/180;
+      pts.push({ x: cx + R * Math.cos(a), y: cy + R * Math.sin(a) });
+    }
+    // gossip ring (dashed, node to node clockwise)
+    for (var g = 0; g < n; g++){
+      var p1 = pts[g], p2 = pts[(g+1)%n];
+      svg.appendChild(rs.line(p1.x, p1.y, p2.x, p2.y, { stroke:'#64748b', strokeWidth:1.1, roughness:1, strokeLineDash:[4,4] }));
+    }
+    // node boxes
+    pts.forEach(function(p, i){
+      var col = '#22c55e';
+      svg.appendChild(rs.rectangle(p.x - 44, p.y - 22, 88, 44, { stroke:col, strokeWidth:1.9, roughness:1, fill:'#22c55e12', fillStyle:'solid' }));
+      makeTxt(svg, p.x, p.y - 3, '🟢 NODE ' + (i+1), '#86efac', 10, 800);
+      makeTxt(svg, p.x, p.y + 12, 'token slice', '#94a3b8', 8, 600);
+    });
+
+    // write landing on node 1 (top) as coordinator, replicated clockwise to 2 & 3 (RF=3)
+    makeTxt(svg, pts[0].x, pts[0].y - 34, '① WRITE lands here = coordinator', '#fcd34d', 9, 800);
+    arrow(svg, rs, pts[0].x, pts[0].y + 26, pts[1].x - 20, pts[1].y - 18, '#fbbf24');
+    arrow(svg, rs, pts[1].x, pts[1].y + 24, pts[2].x - 8, pts[2].y - 20, '#fbbf24');
+    makeTxt(svg, 660, 150, '② copies ride clockwise', '#fcd34d', 9, 700, false, 'start');
+    makeTxt(svg, 660, 166, 'to the next RF−1 nodes', '#fcd34d', 9, 700, false, 'start');
+
+    makeTxt(svg, 150, 150, 'dashed = gossip', '#94a3b8', 8.5, 700, false, 'start');
+    makeTxt(svg, 150, 164, '(who\'s alive)', '#94a3b8', 8.5, 600, false, 'start');
+
+    makeTxt(svg, 440, 452, 'A write can enter at ANY node and is never refused while replicas live; data is placed by hashing the partition key onto the ring', '#cbd5e1', 9.6, 700);
+    makeTxt(svg, 440, 470, '(consistent hashing, Day 14) and copied to RF nodes clockwise. Nodes gossip to stay alive-aware and heal divergence (Day 37).', '#86efac', 9.4, 700);
+  }
+
+  // ── DIAGRAM 2: the cluster architecture ──────────────────────────────
+  function drawArchDiagram(){
+    var svg = $('arch-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+
+    makeTxt(svg, 440, 24, 'CASSANDRA CLUSTER — ANY NODE COORDINATES, RF REPLICAS, TUNABLE QUORUM', '#e2e8f0', 13.5, 800);
+
+    // client
+    svg.appendChild(rs.rectangle(30, 70, 110, 60, { stroke:'#64748b', strokeWidth:1.7, roughness:1, fill:'#64748b08', fillStyle:'solid' }));
+    makeTxt(svg, 85, 96, '📱 CLIENT', '#cbd5e1', 11, 800);
+    makeTxt(svg, 85, 114, 'any node', '#94a3b8', 8.5, 600);
+
+    // coordinator
+    svg.appendChild(rs.rectangle(175, 65, 120, 72, { stroke:'#fbbf24', strokeWidth:2, roughness:1, fill:'#fbbf2410', fillStyle:'solid' }));
+    makeTxt(svg, 235, 88, '🧭 COORDINATOR', '#fcd34d', 10, 800);
+    makeTxt(svg, 235, 104, '(any node)', '#94a3b8', 8.5, 600);
+    makeTxt(svg, 235, 120, 'hash(part. key)', '#fcd34d', 8.3, 700);
+    arrow(svg, rs, 140, 100, 173, 100, '#64748b');
+
+    // DC1 ring: 3 replica nodes
+    makeTxt(svg, 500, 60, '◄ DATA CENTER 1 — RF = 3 replicas for this row ►', '#86efac', 10, 800);
+    var reps = [ {x:360, y:85}, {x:530, y:85}, {x:700, y:85} ];
+    reps.forEach(function(r, i){
+      svg.appendChild(rs.rectangle(r.x, r.y, 150, 118, { stroke:'#22c55e', strokeWidth:1.8, roughness:1, fill:'#22c55e0c', fillStyle:'solid' }));
+      makeTxt(svg, r.x+75, r.y+20, '🟢 REPLICA ' + (i+1), '#86efac', 9.8, 800);
+      // commit log + memtable mini
+      svg.appendChild(rs.rectangle(r.x+12, r.y+30, 126, 26, { stroke:'#86efac', strokeWidth:1.3, roughness:1, fill:'none' }));
+      makeTxt(svg, r.x+75, r.y+47, '📝 commit log (append)', '#86efac', 7.8, 700);
+      svg.appendChild(rs.rectangle(r.x+12, r.y+62, 126, 24, { stroke:'#fbbf24', strokeWidth:1.3, roughness:1, fill:'none' }));
+      makeTxt(svg, r.x+75, r.y+78, '🧠 memtable (RAM)', '#fcd34d', 7.8, 700);
+      svg.appendChild(rs.rectangle(r.x+12, r.y+92, 126, 20, { stroke:'#7dd3fc', strokeWidth:1.3, roughness:1, fill:'none' }));
+      makeTxt(svg, r.x+75, r.y+105, '💽 SSTables (disk)', '#7dd3fc', 7.6, 700);
+      arrow(svg, rs, 295, 100, r.x - 4, r.y + 12, '#22c55e');
+    });
+    makeTxt(svg, 265, 150, 'send to all,', '#fcd34d', 8.3, 700, false, 'start');
+    makeTxt(svg, 265, 164, 'wait for W acks', '#fcd34d', 8.3, 700, false, 'start');
+
+    // gossip among replicas
+    svg.appendChild(rs.line(510, 150, 530, 150, { stroke:'#64748b', strokeWidth:1.1, roughness:1, strokeLineDash:[4,4] }));
+    svg.appendChild(rs.line(680, 150, 700, 150, { stroke:'#64748b', strokeWidth:1.1, roughness:1, strokeLineDash:[4,4] }));
+    makeTxt(svg, 530, 225, '🗣️ gossip: membership + who-owns-what (Day 37)', '#94a3b8', 9, 700);
+
+    // consistency knob
+    svg.appendChild(rs.rectangle(300, 255, 420, 52, { stroke:'#a78bfa', strokeWidth:1.8, roughness:1, fill:'#a78bfa10', fillStyle:'solid' }));
+    makeTxt(svg, 510, 277, '🎚️ TUNABLE CONSISTENCY  —  R + W > RF  ⇒  read sees latest write', '#c4b5fd', 10.5, 800);
+    makeTxt(svg, 510, 295, 'ONE (fast) · QUORUM (majority) · LOCAL_QUORUM (per-DC) · ALL', '#94a3b8', 8.8, 600);
+
+    // DC2
+    svg.appendChild(rs.rectangle(300, 330, 420, 70, { stroke:'#38bdf8', strokeWidth:1.7, roughness:1, fill:'#38bdf80a', fillStyle:'solid' }));
+    makeTxt(svg, 510, 353, '🌍 DATA CENTER 2 — a mirrored ring (RF copies here too)', '#7dd3fc', 10, 800);
+    makeTxt(svg, 510, 371, 'LOCAL_QUORUM keeps reads fast inside a DC; async replication across DCs', '#94a3b8', 8.6, 600);
+    makeTxt(svg, 510, 388, 'survives an entire region going dark', '#7dd3fc', 8.6, 700);
+    arrow(svg, rs, 420, 307, 420, 328, '#38bdf8');
+
+    // self-healing
+    svg.appendChild(rs.rectangle(140, 425, 600, 44, { stroke:'#fb7185', strokeWidth:1.6, roughness:1, fill:'#fb718508', fillStyle:'solid' }));
+    makeTxt(svg, 440, 446, '🩹 SELF-HEALING: hinted handoff (replay missed writes) · read repair · Merkle-tree anti-entropy (Day 37)', '#fca5a5', 9.4, 700);
+    makeTxt(svg, 440, 462, 'a masterless ring drifts, then reconciles — no leader needed to fix it', '#94a3b8', 8.6, 600);
+
+    makeTxt(svg, 440, 500, 'A write hits any node (coordinator), fans to RF replicas (log+memtable→SSTables), waits for W acks; reads wait for R; R+W>RF buys fresh reads.', '#cbd5e1', 9.3, 700);
+    makeTxt(svg, 440, 518, 'Gossip tracks membership; multiple DCs and three self-healing layers keep the leaderless ring available and (eventually) in sync.', '#86efac', 9.1, 700);
+  }
+
+  // ── DIAGRAM 3: the LSM write/read path ───────────────────────────────
+  function drawLsmDiagram(){
+    var svg = $('lsm-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+
+    makeTxt(svg, 440, 24, 'THE LSM STORAGE ENGINE — WRITES APPEND, READS MERGE', '#e2e8f0', 14, 800);
+
+    // write entry
+    svg.appendChild(rs.rectangle(30, 70, 110, 56, { stroke:'#fbbf24', strokeWidth:1.9, roughness:1, fill:'#fbbf2410', fillStyle:'solid' }));
+    makeTxt(svg, 85, 94, '✍️ WRITE', '#fcd34d', 11, 800);
+    makeTxt(svg, 85, 112, 'from coordinator', '#94a3b8', 7.8, 600);
+
+    // commit log
+    svg.appendChild(rs.rectangle(185, 60, 150, 36, { stroke:'#86efac', strokeWidth:1.7, roughness:1, fill:'#22c55e10', fillStyle:'solid' }));
+    makeTxt(svg, 260, 76, '📝 COMMIT LOG', '#86efac', 9.5, 800);
+    makeTxt(svg, 260, 90, 'append-only, durable', '#94a3b8', 7.6, 600);
+    arrow(svg, rs, 140, 88, 183, 78, '#86efac');
+
+    // memtable
+    svg.appendChild(rs.rectangle(185, 108, 150, 50, { stroke:'#fbbf24', strokeWidth:1.8, roughness:1, fill:'#fbbf2410', fillStyle:'solid' }));
+    makeTxt(svg, 260, 128, '🧠 MEMTABLE', '#fcd34d', 10, 800);
+    makeTxt(svg, 260, 143, 'in RAM, sorted, mutable', '#94a3b8', 7.6, 600);
+    arrow(svg, rs, 140, 100, 183, 128, '#fbbf24');
+
+    // flush to SSTables
+    makeTxt(svg, 430, 100, 'flush when full', '#7dd3fc', 8.5, 800);
+    arrow(svg, rs, 337, 133, 420, 133, '#7dd3fc');
+    var sx = 440;
+    [0,1,2].forEach(function(i){
+      svg.appendChild(rs.rectangle(sx + i*8, 118 + i*8, 150, 44, { stroke:'#38bdf8', strokeWidth:1.6, roughness:1, fill:'#38bdf810', fillStyle:'solid' }));
+    });
+    makeTxt(svg, sx+83, 150, '💽 SSTABLES', '#7dd3fc', 10, 800);
+    makeTxt(svg, sx+83, 165, 'immutable · sorted · stacked', '#94a3b8', 7.5, 600);
+
+    // compaction
+    svg.appendChild(rs.rectangle(700, 118, 150, 60, { stroke:'#a78bfa', strokeWidth:1.7, roughness:1, fill:'#a78bfa10', fillStyle:'solid' }));
+    makeTxt(svg, 775, 140, '🧹 COMPACTION', '#c4b5fd', 10, 800);
+    makeTxt(svg, 775, 156, 'merge files, keep', '#94a3b8', 7.8, 600);
+    makeTxt(svg, 775, 169, 'newest, drop tombstones', '#94a3b8', 7.8, 600);
+    arrow(svg, rs, 606, 140, 698, 145, '#a78bfa');
+
+    makeTxt(svg, 440, 205, '▲ WRITE PATH: never update in place — just append & stack. That\'s why writes are fast.', '#fcd34d', 9.6, 800);
+
+    // divider
+    svg.appendChild(rs.line(40, 225, 840, 225, { stroke:'#334155', strokeWidth:1.2, roughness:0.8, strokeLineDash:[6,6] }));
+
+    // READ PATH
+    svg.appendChild(rs.rectangle(30, 250, 110, 56, { stroke:'#38bdf8', strokeWidth:1.9, roughness:1, fill:'#38bdf810', fillStyle:'solid' }));
+    makeTxt(svg, 85, 274, '🔎 READ', '#7dd3fc', 11, 800);
+    makeTxt(svg, 85, 292, 'key = ?', '#94a3b8', 8, 600);
+
+    // check memtable
+    svg.appendChild(rs.rectangle(185, 250, 130, 46, { stroke:'#fbbf24', strokeWidth:1.5, roughness:1, fill:'none' }));
+    makeTxt(svg, 250, 270, '1. memtable?', '#fcd34d', 9, 800);
+    makeTxt(svg, 250, 285, 'newest if present', '#94a3b8', 7.5, 600);
+    arrow(svg, rs, 140, 278, 183, 273, '#38bdf8');
+
+    // bloom + sstables
+    var bx = 360;
+    [0,1,2].forEach(function(i){
+      var skip = (i === 1);
+      svg.appendChild(rs.rectangle(bx, 240 + i*38, 230, 32, { stroke: skip ? '#475569' : '#fbbf24', strokeWidth:1.5, roughness:1, fill: skip ? 'none' : '#fbbf2410', fillStyle:'solid' }));
+      var lbl = skip
+        ? 'SSTable ' + (i+1) + ' — bloom: NO → skip ⏭️'
+        : 'SSTable ' + (i+1) + ' — bloom: maybe → read';
+      makeTxt(svg, bx+115, 260 + i*38, lbl, skip ? '#94a3b8' : '#fcd34d', 8.6, 700);
+      arrow(svg, rs, 315, 273, bx - 4, 256 + i*38, '#38bdf8');
+    });
+    makeTxt(svg, 475, 235, '2. bloom filters pick which files to touch (Day 36)', '#7dd3fc', 8.6, 800);
+
+    // merge
+    svg.appendChild(rs.rectangle(640, 258, 200, 56, { stroke:'#22c55e', strokeWidth:1.8, roughness:1, fill:'#22c55e10', fillStyle:'solid' }));
+    makeTxt(svg, 740, 280, '3. MERGE by newest ts', '#86efac', 9.5, 800);
+    makeTxt(svg, 740, 296, 'tombstone ⇒ “not found”', '#94a3b8', 7.8, 600);
+    arrow(svg, rs, 590, 256, 638, 278, '#22c55e');
+    arrow(svg, rs, 590, 332, 638, 300, '#22c55e');
+
+    makeTxt(svg, 440, 360, '▼ READ PATH: the newest value may hide in the memtable or any SSTable, so a read MERGES across them —', '#7dd3fc', 9.6, 800);
+    makeTxt(svg, 440, 378, 'bloom filters skip the files that can\'t hold the key (zero disk reads), keeping the merge small.', '#86efac', 9.4, 700);
+    makeTxt(svg, 440, 402, 'Fast writes, harder reads: the exact trade an LSM engine makes — and why Cassandra loves write-heavy, append-mostly workloads.', '#cbd5e1', 9.3, 700);
+  }
+
+  function drawAll(){ drawAnchorDiagram(); drawArchDiagram(); drawLsmDiagram(); }
+  if (document.readyState === 'complete' || document.readyState === 'interactive') {
+    setTimeout(drawAll, 0);
+  } else {
+    document.addEventListener('DOMContentLoaded', drawAll);
+  }
+
+  // initial widget render
+  renderQuorum();
+  lsmReset();
+})();
+</script>
+
+</body>
+</html>
