@@ -1,0 +1,1294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Day 53: MongoDB Deep Dive | System Design Mastery</title>
+  <meta name="description" content="Yesterday Cassandra was a ring of equals with no king. Today we meet its opposite personality. MongoDB is a document database with a leader: records are flexible JSON-like documents that keep a whole object together (no joins), and a replica set has exactly one primary that owns all writes, with secondaries copying the primary's oplog and holding a Raft-style election (Day 32) to promote a new primary within seconds when the old one dies. That one choice — a leader — makes MongoDB lean CP where Cassandra leaned AP. You'll learn the document model and the central art of embed-vs-reference (and the 16MB document limit); the replica set, the oplog, write and read concerns (w:majority, readPreference) and rollbacks; sharding with a shard key, the mongos router, config servers and the balancer; B-tree indexing (Day 11) and the working-set-in-RAM rule. You'll run two live widgets — an Embed-or-Reference modelling lab and a Replica Set with failover and the majority rule — plus three Excalidraw-style diagrams: the records hall with one head clerk, the sharded replica-set architecture with election, and the document model embed-vs-reference." />
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { display:flex; align-items:center; gap:.5rem; font-size:.8rem; color:var(--text-muted); margin-bottom:1.5rem; }
+    .breadcrumb a { color: var(--text-muted); } .breadcrumb a:hover { color: var(--accent-light); }
+    .breadcrumb-sep { opacity: .4; }
+    .day-meta { display:flex; align-items:center; gap:.75rem; margin-bottom:1.25rem; flex-wrap:wrap; }
+    .meta-pill { display:inline-flex; align-items:center; gap:.35rem; font-size:.75rem; font-weight:600; color:var(--text-muted); background:var(--bg-card); border:1px solid var(--border); padding:.25rem .65rem; border-radius:20px; }
+    .day-hero h1 { font-size: clamp(1.7rem, 4vw, 2.8rem); margin-bottom: 1rem; }
+    .day-hero .lead { font-size: 1.1rem; color: var(--text-secondary); max-width: 700px; margin-bottom: 1.75rem; }
+    .day-hero-actions { display:flex; gap:.75rem; flex-wrap:wrap; }
+    .page-layout { display:grid; grid-template-columns: 220px 1fr; gap:3rem; align-items:start; margin-top:2.5rem; }
+    @media (max-width: 900px) { .page-layout { grid-template-columns: 1fr; } .toc-sidebar { display:none; } }
+    .toc-sidebar { position: sticky; top: 80px; }
+    .toc-title { font-size:.7rem; font-weight:700; text-transform:uppercase; letter-spacing:.08em; color:var(--text-muted); margin-bottom:.75rem; }
+    .toc a { display:block; font-size:.8rem; color:var(--text-muted); padding:.3rem 0; border-left:2px solid transparent; padding-left:.75rem; text-decoration:none; transition:all .15s; }
+    .toc a:hover, .toc a.active { color: var(--accent-light); border-left-color: var(--accent); }
+    section { margin-bottom: 2.75rem; }
+    section h2 { font-size: 1.5rem; margin-bottom: 1rem; }
+    section h3 { font-size: 1.1rem; margin: 1.25rem 0 .6rem; }
+    section p, section li { color: var(--text-secondary); line-height: 1.75; }
+    .algo-table { width:100%; border-collapse: collapse; margin: 1rem 0; font-size: .88rem; }
+    .algo-table th, .algo-table td { border:1px solid var(--border); padding:.6rem .8rem; text-align:left; vertical-align:top; }
+    .algo-table th { background: var(--bg-secondary); }
+    .algo-table code { white-space: nowrap; }
+    .page-nav { display:flex; justify-content:space-between; padding-top:2rem; border-top:1px solid var(--border); font-size:.9rem; gap:1rem; }
+    .page-nav a { color: var(--accent); text-decoration:none; font-weight:600; }
+    .coming-soon-link { opacity: .5; pointer-events: none; }
+    .diagram-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; margin: 1rem 0; overflow-x:auto; }
+    .diagram-box svg { display:block; margin: 0 auto; }
+    .flow-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.25rem 1.5rem; margin: 1rem 0; }
+    .flow-step { display:flex; gap:.75rem; align-items:flex-start; padding:.6rem 0; border-bottom:1px dashed var(--border); }
+    .flow-step:last-child { border-bottom:none; }
+    .flow-step strong { color: var(--text-primary); }
+    .flow-step > span.n { font-weight:800; color: var(--accent-light); min-width:1.6rem; font-family:'JetBrains Mono',monospace; }
+    .pillar-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:1rem; margin:1rem 0 1.5rem; }
+    .pillar-card { background: var(--bg-card); border:1px solid var(--border); border-left-width:4px; border-radius: var(--radius); padding:1rem 1.2rem; }
+    .pillar-card.conf { border-left-color:#38bdf8; } .pillar-card.integ { border-left-color:#a78bfa; } .pillar-card.avail { border-left-color:#22c55e; } .pillar-card.amber { border-left-color:#fbbf24; }
+    .pillar-card h4 { margin:0 0 .4rem; font-size:1.02rem; display:flex; align-items:center; gap:.4rem; }
+    .pillar-card.conf h4 { color:#7dd3fc; } .pillar-card.integ h4 { color:#c4b5fd; } .pillar-card.avail h4 { color:#86efac; } .pillar-card.amber h4 { color:#fcd34d; }
+    .pillar-card p { margin:.25rem 0; font-size:.83rem; }
+    .code-label { font-size:.68rem; text-transform:uppercase; letter-spacing:.06em; color:var(--text-muted); margin:1rem 0 .1rem; font-weight:700; }
+    .mode-toggle { display:inline-flex; gap:.4rem; background:var(--bg-secondary); padding:.3rem; border-radius:10px; margin-bottom:1.1rem; border:1px solid var(--border); flex-wrap:wrap; }
+    .mode-toggle button { border:none; background:transparent; color:var(--text-muted); font-weight:700; font-size:.82rem; padding:.45rem .9rem; border-radius:7px; cursor:pointer; transition:all .15s; }
+    .mode-toggle button.active { background: var(--accent); color:#fff; }
+    .sim-panel { display:none; } .sim-panel.active { display:block; }
+    .q-status { text-align:center; font-weight:700; font-size:.88rem; padding:.55rem 1rem; border-radius: var(--radius); margin:.75rem 0 1rem; line-height:1.6; }
+    .q-status.ok { background:#22c55e18; color:#22c55e; border:1px solid #22c55e55; }
+    .q-status.warn { background:#f59e0b18; color:#fbbf24; border:1px solid #f59e0b55; }
+    .q-status.bad { background:#fb718518; color:#fb7185; border:1px solid #fb718555; }
+    .q-status.info { background:#38bdf818; color:#7dd3fc; border:1px solid #38bdf855; }
+    .sim-controls { display:flex; gap:.6rem; flex-wrap:wrap; align-items:center; margin:.5rem 0 1rem; }
+    .stat-row { display:flex; gap:.6rem; flex-wrap:wrap; margin:.9rem 0; }
+    .stat-chip { flex:1; min-width:110px; background:var(--bg-card); border:1px solid var(--border); border-radius:var(--radius); padding:.6rem .8rem; text-align:center; }
+    .stat-chip .sv { font-size:1.2rem; font-weight:800; color:var(--text-primary); font-family:'JetBrains Mono',monospace; }
+    .stat-chip .sv.good { color:#86efac; } .stat-chip .sv.warn { color:#fbbf24; } .stat-chip .sv.blue { color:#7dd3fc; } .stat-chip .sv.bad { color:#fca5a5; } .stat-chip .sv.violet { color:#c4b5fd; }
+    .stat-chip .sl { font-size:.65rem; text-transform:uppercase; letter-spacing:.04em; color:var(--text-muted); margin-top:.2rem; }
+    .rule-box { background:var(--bg-secondary); border:1px solid var(--border); border-radius:var(--radius); padding:.9rem 1.1rem; margin:1rem 0; font-size:.84rem; }
+    .rule-box code { font-family:'JetBrains Mono',monospace; color:#7dd3fc; }
+    .diagram-caption { font-size:.76rem; color:var(--text-muted); text-align:center; margin-top:.3rem; }
+    .range-wrap { display:flex; align-items:center; gap:.6rem; font-size:.8rem; color:var(--text-muted); flex-wrap:wrap; }
+    .range-wrap input[type=range] { accent-color:#8b5cf6; }
+    .toggle-pill { display:inline-flex; align-items:center; gap:.4rem; font-size:.8rem; font-weight:700; color:#cbd5e1; cursor:pointer; user-select:none; border:1.5px solid var(--border); background:#0b1120; border-radius:8px; padding:.35rem .65rem; }
+    .toggle-pill.on { border-color:#8b5cf6; background:#8b5cf618; color:#c4b5fd; }
+    .legend-row { display:flex; gap:1.1rem; flex-wrap:wrap; font-size:.7rem; color:var(--text-muted); margin:.5rem 0 .2rem; }
+    .legend-row span i { display:inline-block; width:11px; height:11px; border-radius:3px; margin-right:.3rem; vertical-align:middle; border:1.5px solid; font-style:normal; }
+    /* ── preset / scenario pills ─────────────────────────────── */
+    .scenario-pick { display:flex; gap:.45rem; flex-wrap:wrap; margin:.3rem 0 .8rem; }
+    .scenario-pill { border:1.5px solid var(--border); background:#0b1120; color:#cbd5e1; border-radius:8px; padding:.45rem .7rem; font-size:.78rem; font-weight:700; cursor:pointer; transition:all .15s; }
+    .scenario-pill.active { border-color:#8b5cf6; background:#8b5cf618; color:#c4b5fd; }
+    /* ── replica set widget (node pips reused) ───────────────── */
+    .ring-pips { display:flex; gap:9px; flex-wrap:wrap; margin:.6rem 0 .3rem; }
+    .node-pip { width:118px; border:1.8px solid #475569; border-radius:10px; background:#0b1120; text-align:center; padding:.55rem .35rem; transition:all .2s; }
+    .node-pip .np-ico { font-size:1.15rem; display:block; }
+    .node-pip .np-lbl { font-size:.62rem; font-weight:800; display:block; margin-top:.15rem; font-family:'JetBrains Mono',monospace; letter-spacing:.02em; }
+    .node-pip .np-sub { font-size:.56rem; color:#64748b; display:block; margin-top:.15rem; font-family:'JetBrains Mono',monospace; }
+    .node-pip .np-kill { margin-top:.4rem; font-size:.6rem; font-weight:700; border:1px solid var(--border); background:#111827; color:#94a3b8; border-radius:6px; padding:.18rem .4rem; cursor:pointer; width:100%; }
+    .node-pip .np-kill:hover { border-color:#fb7185; color:#fca5a5; }
+    .node-pip.primary { border-color:#fbbf24; background:#fbbf2414; box-shadow:0 0 0 2px #fbbf2433; }
+    .node-pip.primary .np-lbl { color:#fcd34d; }
+    .node-pip.secondary { border-color:#38bdf8; background:#38bdf80e; }
+    .node-pip.secondary .np-lbl { color:#7dd3fc; }
+    .node-pip.down { border-color:#475569; background:#0b1120; opacity:.5; }
+    .node-pip.down .np-lbl { color:#64748b; }
+    .oplog-strip { display:flex; gap:4px; flex-wrap:wrap; margin:.3rem 0 .2rem; }
+    .op-cell { min-width:30px; height:30px; display:flex; align-items:center; justify-content:center; border:1.6px solid #22c55e55; border-radius:6px; background:#22c55e10; font-family:'JetBrains Mono',monospace; font-size:.66rem; font-weight:800; color:#86efac; }
+    .op-cell.rolled { border-color:#fb7185; background:#fb718512; color:#fca5a5; text-decoration:line-through; }
+    .oplog-empty { font-size:.68rem; color:#475569; font-style:italic; }
+    /* ── embed vs reference widget ───────────────────────────── */
+    .doc-preview { background:#0b1120; border:1.5px solid var(--border); border-radius:10px; padding:.7rem .85rem; font-family:'JetBrains Mono',monospace; font-size:.72rem; line-height:1.55; color:#cbd5e1; white-space:pre; overflow-x:auto; margin:.3rem 0 .2rem; }
+    .doc-preview .dk { color:#7dd3fc; } .doc-preview .dv { color:#fcd34d; } .doc-preview .dc { color:#64748b; } .doc-preview .dref { color:#c4b5fd; } .doc-preview .dem { color:#86efac; }
+    .scn-facts { display:flex; gap:.5rem; flex-wrap:wrap; margin:.4rem 0 .8rem; font-size:.7rem; }
+    .scn-facts span { border:1px solid var(--border); border-radius:14px; padding:.18rem .6rem; color:#94a3b8; background:#0b1120; }
+  </style>
+</head>
+<body>
+
+<nav class="nav">
+  <div class="container nav-inner">
+    <a href="../index.html" class="nav-logo"><span class="nav-logo-icon">⚙</span> System Design Mastery</a>
+    <div class="nav-center">
+      <div class="nav-progress-bar"><div class="nav-progress-fill"></div></div>
+      <span class="nav-progress-label">0/90 days</span>
+    </div>
+    <div class="nav-actions"><a href="../index.html" class="btn btn-ghost btn-sm">← All Days</a></div>
+  </div>
+</nav>
+
+<div class="day-hero">
+  <div class="container">
+    <div class="breadcrumb">
+      <a href="../index.html">Home</a><span class="breadcrumb-sep">/</span>
+      <a href="../index.html#phases">Phase 2: Intermediate Systems</a><span class="breadcrumb-sep">/</span>
+      <span>Day 53</span>
+    </div>
+    <div class="day-meta">
+      <span class="meta-pill">📅 Day 53 of 90</span>
+      <span class="meta-pill">⏱ ~42 min read</span>
+      <span class="meta-pill">📗 Phase 2 — Intermediate Systems</span>
+      <span class="meta-pill">🗂 Week 8 — Advanced Storage</span>
+    </div>
+    <h1>MongoDB Deep Dive<br><span style="color:var(--accent)">A Document Store With One Boss</span></h1>
+    <p class="lead">
+      Yesterday Cassandra was a <strong>ring of equals with no king</strong>. Today we meet its mirror image. MongoDB is a <strong>document database</strong>
+      with a <em>leader</em>: data lives as flexible, JSON-like <strong>documents</strong> that keep a whole object together — no rows, no joins, you store the
+      shape your code already uses — and a cluster (a <strong>replica set</strong>) has exactly <em>one primary</em> that owns every write, with
+      <strong>secondaries</strong> copying the primary's <strong>oplog</strong> and holding a <strong>Raft-style election</strong> (Day&nbsp;32) to promote a new
+      primary within <em>seconds</em> when the old one dies. That single choice — a leader — tips MongoDB toward <strong>consistency</strong> (the “CP” lean) exactly
+      where Cassandra chose availability. From it flow the whole lesson: the art of <strong>embed vs. reference</strong> (and the 16&nbsp;MB document limit),
+      <strong>write and read concerns</strong> (<code>w: majority</code>, <code>readPreference</code>) and <strong>rollbacks</strong>, <strong>sharding</strong> with
+      a shard key, the <strong>mongos</strong> router and the balancer, and <strong>B-tree indexing</strong> (Day&nbsp;11) with the working-set-in-RAM rule. You'll
+      run two live widgets — an <strong>Embed-or-Reference</strong> lab and a <strong>Replica Set</strong> with failover — and study three Excalidraw-style diagrams.
+    </p>
+    <div class="day-hero-actions">
+      <button id="mark-complete-btn" class="btn btn-primary">Mark as Complete</button>
+      <a href="#practice" class="btn btn-ghost">Practice Questions</a>
+    </div>
+  </div>
+</div>
+
+<div class="container">
+  <div class="page-layout">
+
+    <aside class="toc-sidebar">
+      <nav class="toc">
+        <div class="toc-title">On this page</div>
+        <a href="#anchor">Visual Anchor</a>
+        <a href="#story">The Story</a>
+        <a href="#model">Mental Model</a>
+        <a href="#sim">Try It Yourself</a>
+        <a href="#why">Why This Exists</a>
+        <a href="#doc">The Document Model</a>
+        <a href="#embed">Embed vs. Reference</a>
+        <a href="#replica">The Replica Set &amp; the Leader</a>
+        <a href="#concern">Write &amp; Read Concerns</a>
+        <a href="#shard">Sharding</a>
+        <a href="#index">Indexing &amp; the Working Set</a>
+        <a href="#tradeoffs">The Hard Parts</a>
+        <a href="#palace">Memory Palace</a>
+        <a href="#graph">Connections</a>
+        <a href="#mistakes">Common Mistakes</a>
+        <a href="#recall">Active Recall</a>
+        <a href="#realworld">Real-World Engineering</a>
+        <a href="#flashcards">Flashcards</a>
+        <a href="#practice">Memory Test</a>
+        <a href="#takeaway">Takeaway</a>
+      </nav>
+    </aside>
+
+    <main>
+
+      <section id="anchor">
+        <h2>Visual Memory Anchor</h2>
+        <div class="anchor-card">
+          <div class="anchor-emoji">🏢 👔 📁 📒 🗳️</div>
+          <div class="anchor-text">
+            <h4>Picture this</h4>
+            <p>Picture a grand <strong>records hall</strong>. Yesterday's ring city had no king; this hall has exactly <em>one</em> boss — the
+            <strong>Head Clerk</strong>. Walk the floor and the first thing you notice is the <strong>filing</strong>: there are no scattered index cards you
+            must cross-reference, no cabinet of names that points to another cabinet of addresses that points to a third of orders. Instead, everything about one
+            customer lives inside a single, fat <strong>folder</strong> — their details, their addresses, their recent orders, all tucked together. Pull one
+            folder and you hold the <em>whole story</em> in your hands, in one trip. That folder is a <strong>document</strong>, and keeping related things
+            together inside it is <strong>embedding</strong>. No joins, because nothing needs stitching back together.</p>
+            <p>Now the boss. Only the <strong>Head Clerk</strong> (the <strong>primary</strong>) is allowed to <em>write</em> into the master folders. Lined up
+            beside them are <strong>deputies</strong> (the <strong>secondaries</strong>), each keeping a perfect copy of every folder. The Head Clerk never lets
+            the deputies improvise — every single change is dictated aloud into a running <strong>logbook</strong> (the <strong>oplog</strong>), and the deputies
+            copy that logbook line by line so their folders match exactly. Want to read something and don't mind it being a heartbeat behind? Ask a deputy. Need
+            the absolute latest, guaranteed? Ask the Head Clerk.</p>
+            <p>Here's the part that makes this hall <em>feel</em> different from the ring city: <strong>what happens when the boss collapses?</strong> The deputies
+            don't carry on leaderless — they immediately <strong>hold a vote</strong> (an <strong>election</strong>, the Raft idea from Day&nbsp;32). Whichever
+            deputy has copied the logbook most completely, and can win a <em>majority</em> of the votes, is promoted to Head Clerk within seconds, and the hall is
+            writable again. But notice the catch: a vote needs a <strong>majority</strong> present. If too many deputies are missing — no quorum — then
+            <em>nobody</em> can be made boss, and the hall refuses new writes until order returns. It would rather go quiet than risk two clerks both scribbling
+            conflicting changes. That instinct — <em>“rather than be wrong, be unavailable”</em> — is the whole personality of this hall, and the exact opposite
+            of yesterday's always-writable ring.</p>
+            <p>Last, growth. When the hall overflows, you don't buy a bigger building forever — you open <strong>branch halls</strong> and split the folders among
+            them by a <strong>label stamped on each folder</strong> (the <strong>shard key</strong> — say, by region or customer-id range). A
+            <strong>front desk</strong> (the <strong>mongos</strong> router) memorises which branch holds which folders and sends every request to the right one;
+            a little <strong>directory office</strong> (the <strong>config servers</strong>) keeps the master map. Hold the whole picture: <strong>a records hall
+            where each folder is a complete document (embed what you read together), one Head Clerk owns writes and dictates an oplog the deputies copy,
+            the deputies elect a new boss by majority when it falls (leader + Raft failover, CP-leaning), and branch halls split folders by a shard key behind a
+            front-desk router.</strong> That hall <em>is</em> MongoDB.</p>
+          </div>
+        </div>
+
+        <div class="diagram-box">
+          <svg id="anchor-diagram" width="880" height="500" viewBox="0 0 880 500"></svg>
+          <div class="diagram-caption">The records hall with one Head Clerk: each folder is a complete document (embed related data, no joins), the primary owns all writes and dictates the oplog the secondaries copy, and the deputies elect a new primary by majority vote when the boss falls — it would rather go read-only than risk two bosses.</div>
+        </div>
+      </section>
+
+      <section id="story">
+        <h2>The Story</h2>
+        <div class="story-box">
+          <p>
+            <span class="story-character">Priya</span> was building the product-and-catalog service for the same store we designed on Day&nbsp;51 — but a very
+            different slice of it from the order-history firehose Marcus moved onto Cassandra. Her data was <em>product pages</em>: a product with a name, a price,
+            a nested spec sheet, a gallery of images, a handful of variants, and a short list of recent reviews. In her first version she did what her SQL training
+            told her to: she normalised. A <code>products</code> table, a <code>variants</code> table, an <code>images</code> table, a
+            <code>specs</code> table, a <code>reviews</code> table — and every single product-page render became a <em>six-way join</em>. It worked, but the code
+            was a maze, and worse: every time the product team wanted a new field (“add a sustainability score,” “add a size chart”) she had to run a schema
+            migration across a huge table, at night, holding her breath.
+          </p>
+          <p>
+            The thing that nagged her was the <em>mismatch</em>. In her application code a product was <strong>one object</strong> — a tidy nested structure she
+            passed around whole. But in the database it was shattered across six tables and reassembled with joins on every read. She was spending real effort
+            taking an object apart to store it and gluing it back together to use it. So she asked the question this whole lesson turns on: <em>what if the database
+            could just store the object the way my code already shapes it?</em>
+          </p>
+          <p>
+            That is exactly what MongoDB offers. Priya moved the catalog into a single <code>products</code> collection where each product is <strong>one
+            document</strong> — the specs, variants and images <em>embedded</em> right inside it, so a product-page read is <strong>one query, no join</strong>.
+            Adding a field stopped being a migration; she just started writing the new field on new documents (flexible schema). But she quickly learned the
+            document-modeller's discipline the hard way: she had <em>also</em> embedded every review inside the product document, and for a few bestsellers those
+            documents ballooned toward the hard <strong>16&nbsp;MB limit</strong> — and every new review rewrote the entire fat document. The reviews were
+            <em>unbounded</em>; they didn't belong inside. She pulled them into their own <code>reviews</code> collection and <em>referenced</em> the product by id.
+            Then, for safety, she ran the catalog as a three-node <strong>replica set</strong>: one primary, two secondaries copying its oplog, so that when a node
+            died the set <strong>elected</strong> a new primary in a few seconds and writes resumed automatically. She set the checkout's inventory writes to
+            <code>w: majority</code> so an acknowledged write could never be lost to a failover, and let catalog reads hit secondaries to spread the load. Same
+            store as Marcus, opposite database — because her workload was <em>object-shaped, read-together, consistency-sensitive</em>, not a write firehose.
+          </p>
+        </div>
+      </section>
+
+      <section id="model">
+        <div class="model-card">
+          <div class="model-label">What should stay in your head</div>
+          <div class="model-statement">MongoDB is a <strong>document database with a leader</strong> — Cassandra's opposite on two axes at once. <strong>(1) The data
+          model is documents:</strong> records are flexible, JSON-like <em>BSON</em> documents grouped into <em>collections</em>; you <strong>embed</strong> related
+          data that is read together so a read is one query with <em>no joins</em>, trading relational tidiness for a shape that matches your code. The core skill is
+          <strong>embed vs. reference</strong>: embed bounded, read-together, private data; reference unbounded, shared, or independently-queried data — and no
+          document may exceed <strong>16&nbsp;MB</strong>. <strong>(2) The cluster has a leader:</strong> a <em>replica set</em> is one <strong>primary</strong> that
+          takes <em>all writes</em> plus <strong>secondaries</strong> that copy the primary's <strong>oplog</strong>. If the primary dies, the set holds a
+          <strong>Raft-style election</strong> (Day&nbsp;32) and a secondary with a majority of votes becomes primary in seconds — <em>automatic failover</em>. Lose
+          a <strong>majority</strong> of nodes and the set has <em>no</em> primary and goes <strong>read-only</strong>: it chooses consistency over availability
+          (the “CP” lean, Day&nbsp;10), the exact inverse of Cassandra's always-writable ring. <strong>(3) You tune durability per operation</strong> with
+          <em>write concern</em> (<code>w: majority</code> = don't ack until a majority has it, so it survives failover) and <em>read preference / read concern</em>
+          (read the primary for latest, secondaries to scale). <strong>(4) It scales out by sharding:</strong> pick a <strong>shard key</strong>, and a
+          <strong>mongos</strong> router (with <em>config servers</em> holding the map and a <em>balancer</em> moving chunks) spreads documents across shards, each
+          shard itself a replica set. One-line test: <em>a leader-based, document-shaped store that keeps objects whole, elects a new boss by majority when one
+          falls, and would rather go read-only than split-brain.</em></div>
+        </div>
+      </section>
+
+      <section id="sim">
+        <h2>Try It Yourself — Model a Document &amp; Run a Replica Set</h2>
+        <div class="sim-box">
+          <p>Two demos for the two ideas that make MongoDB <em>MongoDB</em>. In <strong>Embed or Reference?</strong> you take real modelling scenarios and choose
+          whether to embed the child inside the parent document or reference it in its own collection — and watch the query cost, document growth and the 16&nbsp;MB
+          risk decide whether your choice is a textbook win or an anti-pattern. In <strong>The Replica Set</strong> you write with a chosen durability level, then
+          knock nodes offline and watch the set elect a new primary by majority — or go <em>read-only</em> when the majority is lost.</p>
+
+          <div class="mode-toggle" id="mode-toggle">
+            <button class="active" data-mode="embed">📁 Embed or Reference?</button>
+            <button data-mode="replica">🗳️ The Replica Set</button>
+          </div>
+
+          <!-- ───────────── WIDGET 1: EMBED VS REFERENCE ───────────── -->
+          <div class="sim-panel active" id="panel-embed">
+            <p style="font-size:.82rem;color:var(--text-muted);margin:.2rem 0 .4rem;">The one modelling decision you make over and over in MongoDB: does a child
+            belong <strong>inside</strong> its parent document (<em>embed</em>) or in <strong>its own collection</strong> pointed to by id (<em>reference</em>)?
+            The answer turns on three facts — is it read <em>together</em> with the parent, is it <em>bounded</em> in size, and is it <em>shared</em> across many
+            parents. Pick a scenario, pick a strategy, and watch it score.</p>
+
+            <div class="scenario-pick" id="e-scenarios"></div>
+            <div class="scn-facts" id="e-facts"></div>
+
+            <div class="mode-toggle" id="e-mode" style="margin-bottom:.8rem;">
+              <button class="active" data-emode="embed">⬇ Embed (nest it inside)</button>
+              <button data-emode="ref">🔗 Reference (its own collection)</button>
+            </div>
+
+            <div class="code-label">What the stored document looks like</div>
+            <div class="doc-preview" id="e-doc"></div>
+
+            <div class="stat-row">
+              <div class="stat-chip"><div class="sv blue" id="e-queries">1</div><div class="sl">Queries to load the view</div></div>
+              <div class="stat-chip"><div class="sv good" id="e-growth">Bounded</div><div class="sl">Parent doc growth</div></div>
+              <div class="stat-chip"><div class="sv good" id="e-dup">None</div><div class="sl">Duplication</div></div>
+            </div>
+
+            <div class="q-status info" id="e-status">Pick a scenario and a strategy to see the verdict.</div>
+          </div>
+
+          <!-- ───────────── WIDGET 2: THE REPLICA SET ───────────── -->
+          <div class="sim-panel" id="panel-replica">
+            <p style="font-size:.82rem;color:var(--text-muted);margin:.2rem 0 .4rem;">A 3-node replica set. The <strong>primary</strong> (👑) takes every write and
+            appends it to the <strong>oplog</strong>; <strong>secondaries</strong> (📄) copy that oplog. A write with <strong><code>w: majority</code></strong> is
+            acknowledged only once a <em>majority</em> (2 of 3) hold it — so it survives a failover. Kill nodes and watch the set <strong>elect</strong> a new
+            primary by majority vote; kill the majority and it goes <strong>read-only</strong> (CP). Watch for a <strong>rollback</strong> when a <code>w:1</code>
+            write that only the old primary had is lost to the new one.</p>
+
+            <div class="sim-controls">
+              <span style="font-size:.78rem;color:#cbd5e1;font-weight:700;">Write concern:</span>
+              <div class="scenario-pick" id="r-wc" style="margin:0;">
+                <button class="scenario-pill" data-wc="1">w: 1 (ack from primary only — fast)</button>
+                <button class="scenario-pill active" data-wc="maj">w: majority (durable, survives failover)</button>
+              </div>
+            </div>
+
+            <div class="code-label">The replica set (click a node to toggle it up/down)</div>
+            <div class="ring-pips" id="r-nodes"></div>
+
+            <div class="sim-controls" style="margin-top:.6rem;">
+              <button class="btn btn-primary btn-sm" id="r-write">✍️ Write a document</button>
+              <button class="btn btn-ghost btn-sm" id="r-reset">↺ Reset set</button>
+            </div>
+
+            <div class="code-label">Primary's oplog (the ordered log every secondary copies)</div>
+            <div class="oplog-strip" id="r-oplog"></div>
+
+            <div class="stat-row">
+              <div class="stat-chip"><div class="sv good" id="r-up">3/3</div><div class="sl">Nodes up</div></div>
+              <div class="stat-chip"><div class="sv good" id="r-prim">Node 1</div><div class="sl">Primary</div></div>
+              <div class="stat-chip"><div class="sv good" id="r-writable">YES</div><div class="sl">Accepting writes?</div></div>
+            </div>
+
+            <div class="q-status info" id="r-status">Write a few documents, then kill the primary and watch an election.</div>
+          </div>
+        </div>
+      </section>
+
+      <section id="why">
+        <h2>Why This Exists</h2>
+        <p>Relational databases (Day&nbsp;8) ask you to <strong>normalise</strong>: break your data into tidy tables with no duplication, then reassemble it with
+        <strong>joins</strong> at read time. That is beautiful for data integrity and ad-hoc querying — but it fights two very common realities. First, most
+        application data is naturally <strong>object-shaped and hierarchical</strong> (a user <em>has</em> addresses, an order <em>has</em> line items), and
+        shredding that object across tables just to glue it back together on every read is friction. Second, rigid table schemas make change expensive: adding a
+        field is a migration. MongoDB exists to remove that friction for a large class of apps. Four pressures created it:</p>
+        <div class="pillar-grid">
+          <div class="pillar-card integ"><h4>🧩 Store the shape your code uses</h4><p>Your code already thinks in nested objects (JSON). A document database stores
+          <em>that</em> — a whole object in one place — so there's no object-relational impedance mismatch and a read is one lookup, not a six-way join.
+          <strong>The design:</strong> documents, not rows + joins.</p></div>
+          <div class="pillar-card amber"><h4>🌀 Schema that can flex</h4><p>Products, user profiles and content evolve constantly. Rigid tables turn every new field
+          into a migration. A document store lets documents in the same collection differ, so you add fields without downtime. <strong>The design:</strong>
+          flexible (not absent) schema.</p></div>
+          <div class="pillar-card conf"><h4>🛡️ Keep a leader for consistency</h4><p>Unlike Cassandra, MongoDB wanted developers to reason about data the “normal”
+          way — read your own writes, strong-ish defaults. A single <em>primary</em> gives a clear source of truth and makes correctness the default.
+          <strong>The design:</strong> one primary owns writes (CP-leaning).</p></div>
+          <div class="pillar-card avail"><h4>📈 Scale reads and then writes</h4><p>Start on one node, add secondaries to scale <em>reads</em> and survive failures,
+          and <em>shard</em> when one machine can't hold the data or the write rate. Growth is incremental, not a rewrite. <strong>The design:</strong> replica
+          sets, then sharding.</p></div>
+        </div>
+        <p>The throughline: where Cassandra threw away the leader to never stop writing, MongoDB <em>kept</em> the leader to stay easy to reason about, and spent its
+        cleverness on the <strong>data model</strong> instead. It is the most popular document database on earth precisely because, for the enormous middle of
+        applications — catalogs, user data, content, mobile backends — “store my objects as objects, with a sane default consistency, and let me scale later” is
+        exactly what people want. Like Cassandra, it is a tool with a shape: brilliant for its workloads, and genuinely awkward for heavy multi-document
+        transactions, complex joins across collections, or analytics that a columnar warehouse (Day&nbsp;57) does better.</p>
+      </section>
+
+      <section id="doc">
+        <h2>The Document Model: Objects, Not Rows</h2>
+        <p>A MongoDB <strong>document</strong> is a JSON-like record — technically <strong>BSON</strong> (Binary JSON, which adds types like dates, 64-bit ints and
+        a native <code>ObjectId</code>). Documents live in <strong>collections</strong> (the rough equivalent of tables), but with two superpowers: documents can
+        <strong>nest</strong> (fields can hold sub-objects and arrays), and documents in one collection need not share an identical schema. A product document can
+        hold its spec sheet as a nested object and its variants as an array of sub-documents — the whole product, in one place.</p>
+        <h3>The vocabulary, mapped from SQL</h3>
+        <table class="algo-table">
+          <tr><th>Relational</th><th>MongoDB</th><th>Note</th></tr>
+          <tr><td>Database</td><td>Database</td><td>Same idea.</td></tr>
+          <tr><td>Table</td><td><strong>Collection</strong></td><td>A group of documents; no fixed columns.</td></tr>
+          <tr><td>Row</td><td><strong>Document</strong></td><td>A BSON object, up to <strong>16&nbsp;MB</strong>, with a unique <code>_id</code>.</td></tr>
+          <tr><td>Column</td><td><strong>Field</strong></td><td>Can be a scalar, a sub-document, or an array.</td></tr>
+          <tr><td><code>JOIN</code></td><td><strong>Embed</strong> (or <code>$lookup</code>)</td><td>Prefer embedding; <code>$lookup</code> exists but is limited.</td></tr>
+          <tr><td>Foreign key</td><td><strong>Reference</strong> (store an <code>_id</code>)</td><td>No enforced constraint; your app resolves it.</td></tr>
+          <tr><td><code>PRIMARY KEY</code></td><td><code>_id</code></td><td>Auto <code>ObjectId</code> if you don't set one; always indexed.</td></tr>
+        </table>
+        <p>The flexible schema is a genuine productivity win and a genuine footgun. “Flexible” does <em>not</em> mean “no schema” — it means the schema lives in your
+        <em>application</em> and your discipline instead of the database. Modern MongoDB adds optional <strong>schema validation</strong> so you can enforce rules
+        when you want them. The mental shift from SQL is this: in a relational database you model the <em>data</em> and query it any way later; in MongoDB you model
+        for the <em>queries</em> you will run, and you design documents so your common read is a single lookup. (If that sounds familiar, it's the same
+        query-first instinct Cassandra demanded on Day&nbsp;52 — document and wide-column stores arrive at it from opposite directions.)</p>
+        <div class="rule-box">
+          A <strong>document</strong> is an object (BSON), up to <strong>16&nbsp;MB</strong>, with a unique <code>_id</code>; <strong>collections</strong> hold
+          documents of differing shapes. Model for your <strong>reads</strong>, not for relational tidiness — the win is “grab the whole object in one query, no
+          join,” and the discipline is keeping each document bounded and coherent.
+        </div>
+      </section>
+
+      <section id="embed">
+        <h2>Embed vs. Reference: the One Decision That Matters</h2>
+        <p>Almost all MongoDB data-modelling comes down to a single repeated question: when two things are related, do you put the child <strong>inside</strong> the
+        parent document (<em>embed</em>) or in <strong>its own collection</strong> and store a reference (<em>reference</em>)? Get this right and MongoDB sings; get
+        it wrong and you either blow the 16&nbsp;MB limit or recreate all the pain of joins. Three questions decide it:</p>
+        <div class="pillar-grid">
+          <div class="pillar-card avail"><h4>⬇ Embed when…</h4><p>the child is <strong>read together</strong> with the parent, is <strong>bounded</strong> (a few,
+          or a predictable number), and is <strong>not shared</strong> by other parents. Example: a user's 1–3 addresses, an order's line items. One read gets
+          everything; atomic single-document updates are free.</p></div>
+          <div class="pillar-card integ"><h4>🔗 Reference when…</h4><p>the child is <strong>unbounded</strong> (grows forever — comments, reviews, events), is
+          <strong>shared</strong> across many parents (an author referenced by many books), or is <strong>queried on its own</strong>. The parent stays small; the
+          child lives in its own indexed collection and you page it.</p></div>
+        </div>
+        <p>Why does embedding unbounded data hurt so much? Two reasons. First the hard wall: a document can't exceed <strong>16&nbsp;MB</strong>, so an array that
+        grows without limit eventually can't be stored at all. Second, and sooner, the <em>rewrite cost</em>: MongoDB updates a document by rewriting it, so
+        appending one comment to a document holding 50,000 of them rewrites a huge blob every time, and reading the product drags all 50,000 comments along even
+        when you only wanted the name and price. Shared data is the other trap: if you embed an author's bio inside every one of their books and the bio changes,
+        you must now find and update <em>every copy</em> — the classic denormalization tax. Run the <strong>Embed or Reference?</strong> widget above and watch a
+        “blog post + comments (unbounded)” embed light up red while “user + addresses (a few, private)” embed lights up green.</p>
+        <div class="rule-box">
+          Decision rule: <code>read together + bounded + private → EMBED</code>; <code>unbounded OR shared OR queried-alone → REFERENCE</code>. Embedding buys
+          one-query reads and single-document atomic writes; referencing keeps documents small and data single-sourced at the cost of an extra query
+          (<code>$lookup</code> or an app-side join). The 16&nbsp;MB ceiling is the hard backstop on embedding.
+        </div>
+        <h3>Single-document atomicity: the quiet superpower</h3>
+        <p>A write to a <strong>single document</strong> is always atomic in MongoDB — all of it applies or none of it does, even across nested fields and arrays.
+        This is why embedding is more than a performance trick: if the things that must change together live in <em>one</em> document, you get transaction-like
+        safety for free, with no multi-document transaction needed. (MongoDB <em>does</em> support true multi-document ACID transactions since 4.0, but they're the
+        heavier tool you reach for when atomicity genuinely spans documents — the design goal is to need them rarely.)</p>
+
+        <div class="diagram-box">
+          <svg id="doc-diagram" width="880" height="360" viewBox="0 0 880 360"></svg>
+          <div class="diagram-caption">The document model: embed a bounded, read-together, private child (an order's line items) so one read gets the whole object and single-document writes are atomic; reference an unbounded, shared, or independently-queried child (a post's comments) so the parent stays small and the data is single-sourced — with the 16 MB limit as the hard backstop on embedding.</div>
+        </div>
+      </section>
+
+      <section id="replica">
+        <h2>The Replica Set &amp; the Leader</h2>
+        <p>A production MongoDB deployment is never a single node — it's a <strong>replica set</strong>, typically three nodes. This is where MongoDB is the clean
+        inverse of Cassandra. There is exactly <strong>one primary</strong>: it accepts <em>all</em> writes and, by default, serves reads. The other nodes are
+        <strong>secondaries</strong>, and their whole job is to stay an identical, slightly-delayed copy of the primary.</p>
+        <h3>The oplog: how secondaries keep up</h3>
+        <p>Every write the primary applies is also recorded in the <strong>oplog</strong> (operations log) — a special, capped, ordered collection of
+        <em>idempotent</em> operations. Each secondary tails the primary's oplog and replays those operations in order against its own copy. Idempotent matters: an
+        op can be applied twice without harm, so a secondary that falls behind and re-reads part of the log stays correct. This is the same “a log plus replicas
+        that replay it” shape you've now seen several times — it's leader-based replication (Day&nbsp;12) made concrete, and the oplog is MongoDB's equivalent of a
+        write-ahead log that happens to also be the replication channel.</p>
+        <h3>Elections: automatic failover in seconds</h3>
+        <p>The members of a replica set constantly <strong>heartbeat</strong> each other. If the secondaries stop hearing from the primary (it crashed, or got
+        partitioned away), they hold an <strong>election</strong> using a protocol based on <strong>Raft</strong> (Day&nbsp;32). A candidate must win votes from a
+        <strong>majority</strong> of the voting members to become primary, and the member with the most up-to-date oplog is favoured. Within seconds a new primary
+        is serving writes — <em>automatic failover</em>, no human paged, no nine-minute outage like Marcus's SQL primary on Day&nbsp;52.</p>
+        <div class="flow-box">
+          <div class="flow-step"><span class="n">1</span><div><strong>Write hits the primary.</strong> Clients always send writes to the primary. It applies the
+          change and appends an entry to its <strong>oplog</strong>.</div></div>
+          <div class="flow-step"><span class="n">2</span><div><strong>Secondaries tail the oplog.</strong> Each secondary continuously pulls new oplog entries and
+          replays them, converging to the primary's state a fraction of a second behind.</div></div>
+          <div class="flow-step"><span class="n">3</span><div><strong>Primary dies → heartbeats fail.</strong> The remaining members notice within a couple of
+          seconds and trigger an election.</div></div>
+          <div class="flow-step"><span class="n">4</span><div><strong>Majority elects a new primary.</strong> A secondary with an up-to-date oplog requests votes;
+          if a <strong>majority</strong> of the set votes for it, it becomes the new primary and writes resume.</div></div>
+          <div class="flow-step"><span class="n">↩</span><div><strong>No majority? Read-only.</strong> If too many nodes are down to form a majority,
+          <em>no</em> primary can be elected. The set keeps serving reads but <strong>refuses writes</strong> — it chooses consistency over availability.</div></div>
+        </div>
+        <div class="rule-box">
+          Shape to remember: <code>one primary (all writes) → oplog → secondaries replay it → primary dies → majority election (Raft) → new primary in seconds</code>.
+          The <strong>majority</strong> rule is the heart of it: you can lose a minority and stay fully writable, but lose a majority and the set goes
+          <strong>read-only</strong> rather than risk two primaries (split-brain). That “rather read-only than wrong” is the CP lean (Day&nbsp;10).
+        </div>
+
+        <div class="diagram-box">
+          <svg id="arch-diagram" width="880" height="560" viewBox="0 0 880 560"></svg>
+          <div class="diagram-caption">The sharded cluster: clients hit a mongos router, which uses config servers' map to send each operation to the right shard; each shard is a replica set — one primary takes writes and streams its oplog to secondaries, which elect a new primary by majority vote on failure. Lose the majority of a set and it goes read-only.</div>
+        </div>
+      </section>
+
+      <section id="concern">
+        <h2>Write &amp; Read Concerns: Tuning Durability</h2>
+        <p>Having a leader doesn't force one fixed consistency on you — MongoDB lets you tune it per operation, much as Cassandra did, but through the leader rather
+        than through a quorum of equals.</p>
+        <h3>Write concern — “how many must have it before you tell me it's safe?”</h3>
+        <p>The <strong>write concern</strong> <code>w</code> says how many members must acknowledge a write before the driver reports success. <code>w: 1</code>
+        acks as soon as the <em>primary</em> has it — fast, but if that primary crashes before any secondary copied the write, the write can be <strong>rolled
+        back</strong> (lost) when a new primary is elected. <code>w: majority</code> waits until a majority of the set has the write durably; now the write is
+        guaranteed to survive any single failover, because any newly-elected primary (which needed a majority of votes) is certain to have it. For anything you
+        can't afford to lose — money, inventory, an order — you use <code>w: majority</code>. Drive the <strong>Replica Set</strong> widget with <code>w: 1</code>,
+        write one document, then kill the primary, and watch that un-replicated write <strong>roll back</strong>; switch to <code>w: majority</code> and it
+        survives.</p>
+        <h3>Read preference &amp; read concern — “where do I read, and how fresh?”</h3>
+        <p><strong>Read preference</strong> says <em>which</em> member to read from: <code>primary</code> (the default — always the latest) or
+        <code>secondary</code> / <code>nearest</code> (scale reads and lower latency, accepting that a secondary may be a beat behind — <em>eventual</em>
+        consistency, Day&nbsp;10). <strong>Read concern</strong> says <em>how fresh</em>: <code>local</code> (whatever this node has) up to <code>majority</code>
+        (only data a majority has acknowledged, so you never read a write that could later roll back) and <code>linearizable</code> (the strongest, slowest). The
+        pattern to remember: <strong>write concern protects durability; read preference/concern trade freshness for scale and latency.</strong></p>
+        <table class="algo-table">
+          <tr><th>Setting</th><th>What it controls</th><th>Typical choice</th></tr>
+          <tr><td><code>w: 1</code></td><td>Ack after primary only</td><td>Fast, low-value data; risks rollback on failover.</td></tr>
+          <tr><td><code>w: majority</code></td><td>Ack after a majority holds it</td><td>Default for anything important — survives failover.</td></tr>
+          <tr><td><code>readPreference: primary</code></td><td>Read the latest</td><td>Default; read-your-own-writes.</td></tr>
+          <tr><td><code>readPreference: secondary</code></td><td>Read a replica</td><td>Scale read-heavy, staleness-tolerant workloads.</td></tr>
+          <tr><td><code>readConcern: majority</code></td><td>Only majority-committed data</td><td>Never see a write that could roll back.</td></tr>
+        </table>
+      </section>
+
+      <section id="shard">
+        <h2>Sharding: Scaling Beyond One Replica Set</h2>
+        <p>A replica set scales <em>reads</em> (add secondaries) and gives you <em>availability</em> (failover), but every write still goes through one primary and
+        every node still holds the <em>whole</em> dataset. When the data no longer fits on one machine, or the write rate exceeds one primary, you
+        <strong>shard</strong> — the same horizontal partitioning idea from Day&nbsp;13, built in. The dataset is split across multiple shards, and
+        <strong>each shard is itself a full replica set</strong> (so sharding and replication are two independent axes, exactly as on Day&nbsp;13).</p>
+        <div class="flow-box">
+          <div class="flow-step"><span class="n">🔑</span><div><strong>Shard key.</strong> You choose a field (or fields) to partition by. MongoDB splits the key
+          range into <strong>chunks</strong> and assigns chunks to shards. The shard key decides everything about how well sharding works — and it's hard to change
+          later.</div></div>
+          <div class="flow-step"><span class="n">🧭</span><div><strong>mongos router.</strong> Clients talk to a <code>mongos</code>, a stateless router. It reads
+          the chunk map and sends each query to the shard(s) that can answer it — a query that includes the shard key hits exactly one shard (fast); one that
+          doesn't must <strong>scatter-gather</strong> across all shards (slow).</div></div>
+          <div class="flow-step"><span class="n">🗺️</span><div><strong>Config servers.</strong> A small replica set that stores the authoritative map of which
+          chunk lives on which shard. The <code>mongos</code> caches it.</div></div>
+          <div class="flow-step"><span class="n">⚖️</span><div><strong>Balancer.</strong> A background process that moves chunks between shards to keep them evenly
+          loaded as data grows, and splits chunks that get too big.</div></div>
+        </div>
+        <h3>The two sins of shard-key choice</h3>
+        <p>These mirror Cassandra's hot/unbounded-partition sins almost exactly. A <strong>low-cardinality or monotonically-increasing key</strong> (like a
+        timestamp or auto-increment id) sends all new writes to one shard — a <strong>hot shard</strong> — because every new value falls at the end of the range;
+        the fix is a <strong>hashed shard key</strong> or a compound key that spreads writes. A <strong>poorly-distributed key</strong> gives
+        <strong>jumbo chunks</strong> the balancer can't split. The goal is a shard key with high cardinality, even distribution, and — ideally — one that appears
+        in your common queries so they target a single shard instead of scatter-gathering.</p>
+        <div class="rule-box">
+          Sharding = horizontal partitioning (Day&nbsp;13) built in: a <code>mongos</code> router + <code>config servers</code> (the map) + a <code>balancer</code>
+          spread documents across shards by a <strong>shard key</strong>, and each shard is a replica set. A good shard key is <strong>high-cardinality, evenly
+          distributed, and present in your queries</strong>; a monotonic key creates a <strong>hot shard</strong>.
+        </div>
+      </section>
+
+      <section id="index">
+        <h2>Indexing &amp; the Working Set</h2>
+        <p>MongoDB indexes are <strong>B-trees</strong> (Day&nbsp;11), the same structure relational databases use — because the problem is identical: without an
+        index, a query must scan every document in the collection (a <code>COLLSCAN</code>). You create indexes on the fields you filter and sort by.
+        <strong>Compound indexes</strong> cover multi-field queries and must respect field order (the “ESR” rule: Equality, then Sort, then Range). MongoDB also
+        offers specialised indexes — <strong>multikey</strong> (index each element of an array), <strong>text</strong>, <strong>geospatial</strong> (<code>2dsphere</code>),
+        and <strong>TTL</strong> (auto-expire documents after a time, perfect for sessions).</p>
+        <p>The performance rule that trips teams up most is the <strong>working set</strong>: MongoDB maps data and indexes through memory (its WiredTiger storage
+        engine caches them in RAM), and it is fast only when the data you <em>actively</em> touch — the hot documents plus the indexes — fits in RAM. When the
+        working set spills to disk, reads turn into random disk I/O and latency falls off a cliff. So the capacity question for MongoDB is rarely “does all my data
+        fit in RAM?” (it usually doesn't) but “does my <strong>working set plus my indexes</strong> fit in RAM?” Right-sizing indexes matters doubly here: too few
+        and queries scan; too many and the indexes themselves no longer fit, slowing every write and evicting hot data.</p>
+        <div class="rule-box">
+          Indexes are <strong>B-trees</strong> (Day&nbsp;11): without one, queries do a full collection scan. Create them on filtered/sorted fields; compound
+          indexes follow <strong>Equality → Sort → Range</strong>. The number that governs latency is whether your <strong>working set + indexes fit in RAM</strong>
+          — when it spills to disk, performance collapses.
+        </div>
+      </section>
+
+      <section id="tradeoffs">
+        <h2>The Hard Parts</h2>
+        <div class="pillar-grid">
+          <div class="pillar-card amber"><h4>🌀 Flexible schema is a footgun too</h4><p>“No migrations” becomes “ten slightly different document shapes in one
+          collection, and application code full of <code>if field exists</code>.” The schema didn't vanish — it moved into your code. Use schema validation and real
+          modelling discipline, or the flexibility rots into chaos.</p></div>
+          <div class="pillar-card conf"><h4>🧩 The shard key is near-irreversible</h4><p>Choosing it wrong gives hot shards or scatter-gather queries, and changing
+          a shard key on a live, large collection is painful (historically you re-sharded by migrating data). Model the access pattern <em>before</em> you shard,
+          not after it hurts.</p></div>
+          <div class="pillar-card integ"><h4>🔗 Joins and cross-document transactions are the weak spot</h4><p><code>$lookup</code> exists but is limited and can be
+          slow, especially across shards; multi-document ACID transactions exist since 4.0 but cost more than single-document writes. If your data is deeply
+          relational with lots of many-to-many joins, a relational database is often the better home.</p></div>
+          <div class="pillar-card avail"><h4>🧠 RAM, not disk, is your budget</h4><p>Performance lives and dies by the working set fitting in memory. A query that
+          was instant at 10&nbsp;GB can crawl at 100&nbsp;GB if the hot set no longer fits. Capacity planning is about the <em>active</em> data and indexes, not
+          total storage.</p></div>
+        </div>
+        <p>So the honest verdict (the thing an interviewer wants): MongoDB is a <strong>general-purpose document database</strong> that is a superb default when your
+        data is object-shaped, read mostly as whole objects, evolving in schema, and you want sane consistency without operating a distributed-systems PhD project.
+        Reach for it for catalogs, user and content data, mobile/IoT backends, and CMS-style systems. Reach for something else when your data is deeply relational
+        with heavy joins and multi-row transactions (relational), when you need an always-writable, write-firehose, multi-region store (Cassandra, Day&nbsp;52), or
+        when you need analytics over huge columnar scans (a warehouse, Day&nbsp;57). The two databases we've met this week — the leaderless ring and the
+        leader-based document store — are not rivals so much as <em>opposite tools for opposite workloads</em>.</p>
+      </section>
+
+      <section id="palace">
+        <h2>Memory Palace</h2>
+        <p>Leave Day&nbsp;52's <strong>ring city with no king</strong> and cross the square into the <strong>records hall with one Head Clerk</strong>. The first
+        thing you see is the <strong>filing</strong>: everything about one customer lives in a single fat <strong>folder</strong> (a <em>document</em>) — their
+        details, addresses and recent orders tucked inside (<em>embedding</em>) — so you pull one folder and hold the whole story, no cross-referencing
+        (<em>no joins</em>). But you remember the rule the modeller drilled into you: things that <em>grow forever</em> or are <em>shared</em> don't go inside the
+        folder, they get their own drawer you point to (<em>reference</em>), and no folder may grow past the <strong>16&nbsp;MB</strong> stamp on the cover. Only
+        the <strong>Head Clerk</strong> (the <em>primary</em>) writes into the master folders; the <strong>deputies</strong> (the <em>secondaries</em>) copy every
+        change by replaying the Clerk's running <strong>logbook</strong> (the <em>oplog</em>). You decide how careful each write is: “tell me it's done the moment
+        the Clerk writes it” (<code>w:1</code>, fast, but lost if the Clerk collapses before the deputies copied it) or “wait until a <strong>majority</strong> have
+        it in their folders” (<code>w: majority</code>, survives any single collapse). And when the Clerk <em>does</em> collapse, the deputies don't carry on
+        leaderless — they <strong>hold a vote</strong> (an <em>election</em>, Raft, Day&nbsp;32), and whoever has copied the logbook most completely and wins a
+        majority becomes the new Head Clerk in seconds. But if too many deputies are missing to even form a majority, the hall goes <strong>quiet</strong> —
+        reads only, no new writes — because it would rather be unavailable than have two clerks scribbling conflicting changes. When the hall overflows, open
+        <strong>branch halls</strong> and split folders by a <strong>label</strong> (the <em>shard key</em>) behind a <strong>front desk</strong> (<em>mongos</em>)
+        that knows which branch holds what. A hall with one boss, whole folders, a logbook the deputies copy, and a vote when the boss falls — that's MongoDB.</p>
+        <p>Signpost ahead — <strong>Day&nbsp;54: Time Series Databases</strong>: having met the general-purpose document store, we specialise again — databases
+        built for one relentless shape of data (timestamp → value, arriving forever) where the trick is heavy compression, time-bucketed storage and automatic
+        expiry. It's the storage week's turn toward purpose-built engines.</p>
+      </section>
+
+      <section id="graph">
+        <h2>Connection Graph</h2>
+        <div class="graph-row">
+          <span class="graph-node dim">Cassandra Deep Dive (Day 52)</span><span class="graph-arrow">→</span>
+          <span class="graph-node">MongoDB Deep Dive (today)</span><span class="graph-arrow">→</span>
+          <span class="graph-node dim">Time Series Databases (Day 54)</span>
+        </div>
+        <div class="graph-row" style="margin-top:.5rem;">
+          <span class="graph-node">Today builds on…</span><span class="graph-arrow">→</span>
+          <span class="graph-node dim">SQL vs NoSQL (Day 8)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">ACID (Day 9)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">CAP / PACELC (Day 10)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Indexing / B-trees (Day 11)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Replication (Day 12)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Partitioning &amp; Sharding (Day 13)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Raft (Day 32)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Cassandra (Day 52)</span>
+        </div>
+        <p>Today is the deliberate <strong>contrast</strong> to Day&nbsp;52, and comparing the two is the fastest way to feel what each design bought. Where
+        Cassandra is <strong>masterless</strong> and tunes consistency with a quorum of equals (<code>R+W&gt;RF</code>), MongoDB keeps a <strong>leader</strong> and
+        tunes durability through it (<code>w: majority</code>) — the same CAP/PACELC dial (Day&nbsp;10) reached from opposite ends, with MongoDB leaning
+        <strong>CP</strong> and Cassandra <strong>AP</strong>. Its failover is <strong>Raft (Day&nbsp;32)</strong> made concrete — the elections you studied
+        abstractly now promote a primary — just as Cassandra's self-healing was Gossip + Merkle trees made concrete. Both lean on <strong>B-tree indexing
+        (Day&nbsp;11)</strong>, both <strong>shard (Day&nbsp;13)</strong> with the same hot-key hazards, and both are the NoSQL answer to the limits of relational
+        databases that <strong>SQL vs NoSQL (Day&nbsp;8)</strong> and <strong>ACID (Day&nbsp;9)</strong> set up. Next, <strong>Day&nbsp;54</strong> leaves
+        general-purpose stores for a purpose-built one.</p>
+      </section>
+
+      <section id="mistakes">
+        <h2>Common Mistakes &amp; Misconceptions</h2>
+        <table class="algo-table">
+          <tr><th>The misconception</th><th>The reality</th></tr>
+          <tr><td>"MongoDB has no schema, so I don't have to model."</td><td>It has a <strong>flexible</strong> schema, not none. The schema moves into your
+          application and your discipline — and bad modelling (embed vs. reference) hurts more here, not less.</td></tr>
+          <tr><td>"Embed everything — joins are slow."</td><td>Embed only what is <strong>bounded, read-together, and private</strong>. Embedding unbounded
+          (comments, events) or shared data causes 16&nbsp;MB blowups, slow rewrites, and duplication. Reference those.</td></tr>
+          <tr><td>"It's masterless like Cassandra."</td><td>The opposite: one <strong>primary</strong> owns all writes, with secondaries and a Raft election on
+          failure. Lose the majority and it goes <strong>read-only</strong> (CP), not always-writable.</td></tr>
+          <tr><td>"A write that returned success can't be lost."</td><td>With <code>w: 1</code> a write acked by the primary can be <strong>rolled back</strong> if
+          that primary fails before replicating. Use <code>w: majority</code> for anything you can't lose.</td></tr>
+          <tr><td>"Any field makes a fine shard key."</td><td>A monotonic/low-cardinality key creates a <strong>hot shard</strong>; a bad key is near-irreversible.
+          Choose a high-cardinality, evenly-distributed key present in your queries — hash it if needed.</td></tr>
+          <tr><td>"If all my data doesn't fit in RAM, I'm fine as long as it fits on disk."</td><td>Performance depends on the <strong>working set + indexes</strong>
+          fitting in RAM. When the hot set spills to disk, latency collapses.</td></tr>
+          <tr><td>"MongoDB can't do transactions."</td><td>Single-document writes are always atomic, and multi-document ACID transactions exist since 4.0 — but
+          they're the heavier tool; good modelling (embed what changes together) avoids needing them.</td></tr>
+          <tr><td>"It's the right default for everything."</td><td>It's a <strong>general-purpose document store</strong>, superb for object-shaped data — but
+          relational data with heavy joins, write-firehose multi-region workloads (Cassandra), and columnar analytics (a warehouse) each have better homes.</td></tr>
+        </table>
+      </section>
+
+      <section id="recall">
+        <h2>Active Recall</h2>
+        <div class="recall-box">
+          <div class="recall-q recall-toggle">❓ (1) What two choices make MongoDB the mirror image of Cassandra, and which CAP corner does each lean toward?
+          (2) Give the decision rule for embed vs. reference and explain why embedding unbounded data is an anti-pattern. (3) Walk a write through a replica set and
+          explain exactly why <code>w: majority</code> survives a failover while <code>w: 1</code> can be rolled back. (click to reveal)</div>
+          <div class="recall-answer"><strong>(1) A document data model and a single leader.</strong> MongoDB stores flexible JSON-like <em>documents</em> (keep the
+          object whole, embed what's read together, no joins) instead of rows+joins or wide columns; and a <em>replica set</em> has exactly one <strong>primary</strong>
+          that owns all writes, with secondaries that copy its oplog and elect a replacement by majority (Raft) on failure. The leader makes MongoDB lean
+          <strong>CP</strong> (lose the majority → read-only), where Cassandra's masterless ring leaned <strong>AP</strong> (always writable, tunable).
+          <br><br><strong>(2) <code>read-together + bounded + private → EMBED</code>; <code>unbounded OR shared OR queried-alone → REFERENCE</code>.</strong>
+          Embedding gives one-query reads and single-document atomic writes. Embedding <em>unbounded</em> data is an anti-pattern because a document can't exceed
+          <strong>16&nbsp;MB</strong> (a hard wall) and because every update rewrites the whole document — so appending to a 50,000-element array rewrites a huge
+          blob each time and every read drags all 50,000 along. Shared data embedded everywhere also means updating it in many copies.
+          <br><br><strong>(3)</strong> A write goes to the <strong>primary</strong>, which applies it and appends it to the <strong>oplog</strong>; secondaries tail
+          the oplog and replay it. With <code>w: 1</code> the driver is told “success” as soon as the <em>primary</em> has it — but if the primary crashes before any
+          secondary copied that oplog entry, the next election picks a secondary that never saw the write, so the write is <strong>rolled back</strong> (lost). With
+          <code>w: majority</code> the driver isn't told “success” until a <em>majority</em> holds the write; since any new primary must win a majority of votes, it
+          is guaranteed to be among the nodes that have the write — so the write <strong>survives</strong> the failover.</div>
+        </div>
+      </section>
+
+      <section id="realworld">
+        <h2>Real-World Engineering</h2>
+        <div class="realworld-grid">
+          <div class="realworld-card"><div class="rw-company">🎮 EA / The Sims &amp; others</div><p>Game studios use MongoDB for player profiles, inventories and
+          game state — object-shaped, per-player data that reads and writes as whole documents and evolves constantly as the game ships new features. The flexible
+          schema lets a live game add fields without a migration window.</p></div>
+          <div class="realworld-card"><div class="rw-company">💳 Many fintech &amp; e-commerce backends</div><p>Catalogs, carts and user data are a classic fit:
+          one product = one document with nested specs and variants, read whole on a page render. Teams pair <code>w: majority</code> on the money-touching writes
+          with secondary reads for the browse-heavy catalog.</p></div>
+          <div class="realworld-card"><div class="rw-company">☁️ MongoDB Atlas</div><p>The managed cloud version is how most teams run it today — it handles replica
+          sets, elections, sharding, backups and scaling. It's a reminder that “operate a distributed database” is itself a huge cost that managed services exist to
+          absorb (the same lesson as managed Cassandra/Kafka).</p></div>
+          <div class="realworld-card"><div class="rw-company">📱 Mobile &amp; IoT platforms</div><p>Document stores suit heterogeneous device data (every device
+          sends a slightly different payload) and append-mostly event documents. TTL indexes auto-expire old sessions and telemetry, and sharding by device/tenant
+          spreads the load.</p></div>
+        </div>
+      </section>
+
+      <section id="flashcards">
+        <h2>Flashcards (Spaced Repetition)</h2>
+        <div class="flashcard">
+          <div class="fc-q">Q: In one sentence, what <em>is</em> MongoDB, and how is it the opposite of Cassandra?</div>
+          <div class="fc-a">A: A <strong>document database with a leader</strong> — data is flexible, JSON-like documents (embed what's read together, no joins),
+          and a <strong>replica set</strong> has one <strong>primary</strong> owning all writes with secondaries that copy its oplog and elect a replacement by
+          majority (Raft). That leader makes it lean <strong>CP</strong>, the mirror of Cassandra's masterless, always-writable <strong>AP</strong> ring.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: State the embed-vs-reference decision rule.</div>
+          <div class="fc-a">A: <strong>Embed</strong> when the child is <em>read together</em> with the parent, <em>bounded</em>, and <em>not shared</em> (one-query
+          reads + single-document atomic writes). <strong>Reference</strong> when the child is <em>unbounded</em>, <em>shared</em> across parents, or <em>queried on
+          its own</em> (keeps documents small and single-sourced). The <strong>16&nbsp;MB</strong> document limit is the hard backstop on embedding.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: What is the oplog, and how do secondaries use it?</div>
+          <div class="fc-a">A: The <strong>oplog</strong> is a capped, ordered collection of <strong>idempotent</strong> operations the primary records for every
+          write. Each <strong>secondary</strong> tails the primary's oplog and replays those ops in order against its own copy, staying a fraction of a second behind
+          — it's leader-based replication (Day&nbsp;12) made concrete.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: Why does <code>w: majority</code> survive a failover but <code>w: 1</code> can roll back?</div>
+          <div class="fc-a">A: <code>w: 1</code> acks once the <em>primary</em> has the write; if it crashes before replicating, the newly-elected primary never saw
+          the write, so it's <strong>rolled back</strong>. <code>w: majority</code> acks only once a <em>majority</em> holds it — and since any new primary must win a
+          majority of votes, it's guaranteed to have the write, so it <strong>survives</strong>.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: What governs MongoDB's read latency, and what makes a good shard key?</div>
+          <div class="fc-a">A: Latency depends on whether the <strong>working set + indexes fit in RAM</strong> (WiredTiger caches them); spilling to disk collapses
+          performance. A good <strong>shard key</strong> is <strong>high-cardinality, evenly distributed, and present in your common queries</strong> (so they target
+          one shard); a monotonic/low-cardinality key creates a <strong>hot shard</strong>.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+      </section>
+
+      <section id="practice">
+        <h2>Memory Test — Answer Without Looking Up</h2>
+        <ul class="memtest-list">
+          <li>What two design choices define MongoDB, and how does each one make it the opposite of Cassandra?</li>
+          <li>Map the SQL vocabulary (table, row, join, foreign key, primary key) to MongoDB terms, and state the 16&nbsp;MB limit.</li>
+          <li>Give the embed-vs-reference rule and explain the two reasons embedding unbounded data is an anti-pattern.</li>
+          <li>Trace a write through a replica set: who takes it, what's the oplog, and what happens on primary failure?</li>
+          <li>Explain the majority rule — why can you lose a minority and stay writable, but lose a majority and go read-only?</li>
+          <li>Contrast <code>w: 1</code> and <code>w: majority</code>, and explain exactly when a write rolls back.</li>
+          <li>Name the four pieces of a sharded cluster (shard key, mongos, config servers, balancer) and what a bad shard key causes.</li>
+          <li>What does MongoDB's latency depend on, and give one good and one bad use case with a one-line justification each.</li>
+        </ul>
+      </section>
+
+      <section id="takeaway">
+        <div class="takeaway-box">
+          If you remember one thing: <strong>MongoDB is a document store with one boss — the mirror image of Cassandra.</strong> Data is flexible, JSON-like
+          <strong>documents</strong> that keep an object whole, so the core skill is <strong>embed vs. reference</strong>: embed bounded, read-together, private
+          data (one-query reads, atomic single-document writes); reference unbounded, shared, or independently-queried data; never cross the <strong>16&nbsp;MB</strong>
+          wall. A cluster is a <strong>replica set</strong> with exactly one <strong>primary</strong> that owns all writes and streams an <strong>oplog</strong> the
+          <strong>secondaries</strong> replay; if the primary dies, a <strong>majority election (Raft, Day&nbsp;32)</strong> promotes a new one in seconds, and if
+          the majority is lost the set goes <strong>read-only</strong> rather than split-brain — the CP lean. You tune durability with <strong>write concern</strong>
+          (<code>w: majority</code> survives failover; <code>w: 1</code> can roll back) and read freshness with <strong>read preference/concern</strong>. It scales
+          out by <strong>sharding</strong> on a well-chosen shard key behind a <code>mongos</code> router, and lives or dies by whether its <strong>working set fits
+          in RAM</strong>. Next, <strong>Day 54 — Time Series Databases</strong>: from general-purpose stores to an engine built for one relentless shape of data.
+        </div>
+      </section>
+
+      <div class="page-nav">
+        <a href="day-52.html">← Day 52: Cassandra Deep Dive</a>
+        <a href="day-54.html" class="coming-soon-link">Day 54: Time Series Databases →</a>
+      </div>
+
+    </main>
+  </div>
+</div>
+
+<footer class="footer">
+  <div class="container footer-inner">
+    <span>System Design Mastery &copy; 2026</span>
+    <span>Day 53 of 90 — MongoDB Deep Dive</span>
+    <a href="../index.html">← Back to Course</a>
+  </div>
+</footer>
+
+<!-- Roughjs for Excalidraw-style diagrams -->
+<script src="https://unpkg.com/roughjs@4.6.6/bundled/rough.js"></script>
+<script src="../assets/progress.js"></script>
+<script src="../assets/lesson-interactive.js"></script>
+<script>
+(function(){
+  "use strict";
+  function $(id){ return document.getElementById(id); }
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  mode toggle (Embed/Reference  ‖  Replica Set)
+  // ══════════════════════════════════════════════════════════════════════
+  Array.prototype.forEach.call(document.querySelectorAll('#mode-toggle button'), function(btn){
+    btn.addEventListener('click', function(){
+      var mode = btn.getAttribute('data-mode');
+      Array.prototype.forEach.call(document.querySelectorAll('#mode-toggle button'), function(b){
+        b.classList.toggle('active', b === btn);
+      });
+      $('panel-embed').classList.toggle('active', mode === 'embed');
+      $('panel-replica').classList.toggle('active', mode === 'replica');
+    });
+  });
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  WIDGET 1 — EMBED VS REFERENCE
+  // ══════════════════════════════════════════════════════════════════════
+  var SCENARIOS = [
+    { id:'addr',    parent:'User',      child:'Addresses', card:'one-to-few',  unbounded:false, together:true,  shared:false,
+      count:'1–3', pf:'name, email', cf:'street, city, zip' },
+    { id:'items',   parent:'Order',     child:'Line items', card:'one-to-few',  unbounded:false, together:true,  shared:false,
+      count:'1–20', pf:'total, status', cf:'sku, qty, price' },
+    { id:'comments',parent:'Blog post', child:'Comments',   card:'one-to-many', unbounded:true,  together:true,  shared:false,
+      count:'0 → ∞', pf:'title, body', cf:'author, text, ts' },
+    { id:'reviews', parent:'Product',   child:'Reviews',    card:'one-to-many', unbounded:true,  together:false, shared:false,
+      count:'thousands', pf:'name, price', cf:'stars, text' },
+    { id:'author',  parent:'Book',      child:'Author',     card:'many-to-one', unbounded:false, together:true,  shared:true,
+      count:'1 (shared)', pf:'title, isbn', cf:'name, bio' }
+  ];
+  var eScn = SCENARIOS[0];
+  var eMode = 'embed';
+
+  function buildScenarioPills(){
+    var wrap = $('e-scenarios');
+    SCENARIOS.forEach(function(s, i){
+      var b = document.createElement('button');
+      b.className = 'scenario-pill' + (i === 0 ? ' active' : '');
+      b.setAttribute('data-sid', s.id);
+      b.textContent = s.parent + ' → ' + s.child;
+      b.addEventListener('click', function(){
+        eScn = s;
+        Array.prototype.forEach.call(document.querySelectorAll('#e-scenarios .scenario-pill'), function(x){
+          x.classList.toggle('active', x.getAttribute('data-sid') === s.id);
+        });
+        renderEmbed();
+      });
+      wrap.appendChild(b);
+    });
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('#e-mode button'), function(btn){
+    btn.addEventListener('click', function(){
+      eMode = btn.getAttribute('data-emode');
+      Array.prototype.forEach.call(document.querySelectorAll('#e-mode button'), function(b){
+        b.classList.toggle('active', b === btn);
+      });
+      renderEmbed();
+    });
+  });
+
+  function renderEmbed(){
+    var s = eScn;
+    // facts
+    $('e-facts').innerHTML =
+      '<span>cardinality: <b style="color:#cbd5e1;">' + s.card + '</b></span>' +
+      '<span>typical count: <b style="color:#cbd5e1;">' + s.count + '</b></span>' +
+      '<span>read together: <b style="color:' + (s.together?'#86efac':'#fca5a5') + ';">' + (s.together?'yes':'no') + '</b></span>' +
+      '<span>bounded: <b style="color:' + (s.unbounded?'#fca5a5':'#86efac') + ';">' + (s.unbounded?'no (grows)':'yes') + '</b></span>' +
+      '<span>shared: <b style="color:' + (s.shared?'#fca5a5':'#86efac') + ';">' + (s.shared?'yes':'no') + '</b></span>';
+
+    // document preview
+    var pname = s.parent.toLowerCase().replace(/[^a-z]/g,'');
+    var cname = s.child.toLowerCase().replace(/[^a-z]/g,'');
+    var doc;
+    if (eMode === 'embed'){
+      doc = '<span class="dc">// ' + pname + ' document — child nested inside</span>\n' +
+            '{\n' +
+            '  <span class="dk">"_id"</span>: <span class="dv">ObjectId("…")</span>,\n' +
+            '  <span class="dc">// ' + s.pf + '</span>\n' +
+            '  <span class="dk">"' + cname + '"</span>: <span class="dem">[</span>  <span class="dc">// embedded ' + s.child.toLowerCase() + ' (' + s.pf.length + ')</span>\n' +
+            '    <span class="dem">{ ' + s.cf + ' }</span>,\n' +
+            '    <span class="dem">{ ' + s.cf + ' }</span>' + (s.unbounded ? ', <span class="dc">… and thousands more ⚠</span>' : '') + '\n' +
+            '  <span class="dem">]</span>\n' +
+            '}';
+    } else {
+      doc = '<span class="dc">// ' + pname + ' document — points at child by id</span>\n' +
+            '{\n' +
+            '  <span class="dk">"_id"</span>: <span class="dv">ObjectId("P1")</span>,\n' +
+            '  <span class="dc">// ' + s.pf + '</span>\n' +
+            (s.shared
+              ? '  <span class="dk">"' + cname + '_id"</span>: <span class="dref">ObjectId("A1")</span>  <span class="dc">// → one shared ' + s.child.toLowerCase() + '</span>\n'
+              : '  <span class="dc">// ' + s.child.toLowerCase() + ' live in their own collection, keyed by ' + pname + '_id</span>\n') +
+            '}\n' +
+            '<span class="dc">// ' + cname + ' collection — separate documents</span>\n' +
+            '{ <span class="dk">"_id"</span>: <span class="dref">ObjectId("…")</span>, <span class="dk">"' + pname + '_id"</span>: <span class="dref">ObjectId("P1")</span>, <span class="dc">' + s.cf + '</span> }';
+    }
+    $('e-doc').innerHTML = doc;
+
+    // stats + verdict
+    var queries, growth, growthCls, dup, dupCls, klass, msg;
+    if (eMode === 'embed'){
+      queries = 1;
+      growth = s.unbounded ? 'Unbounded ⚠' : 'Bounded';
+      growthCls = s.unbounded ? 'bad' : 'good';
+      dup = s.shared ? 'Duplicated ⚠' : 'None';
+      dupCls = s.shared ? 'bad' : 'good';
+      if (s.unbounded){
+        klass = 'bad';
+        msg = '🔴 <strong>Anti-pattern.</strong> ' + s.child + ' are <strong>unbounded</strong>, so embedding them risks the <strong>16&nbsp;MB</strong> limit and ' +
+              'rewrites the whole ' + s.parent.toLowerCase() + ' document on every append — and every read drags them all along. <strong>Reference</strong> them instead.';
+      } else if (s.shared){
+        klass = 'bad';
+        msg = '🔴 <strong>Anti-pattern.</strong> The ' + s.child.toLowerCase() + ' is <strong>shared</strong> across many ' + s.parent.toLowerCase() +
+              's, so embedding duplicates it — one change means updating <em>every</em> copy. <strong>Reference</strong> the single source instead.';
+      } else if (s.together){
+        klass = 'ok';
+        msg = '✅ <strong>Textbook embed.</strong> ' + s.child + ' are <strong>bounded</strong>, <strong>read together</strong> with the ' + s.parent.toLowerCase() +
+              ', and <strong>not shared</strong> — one query loads everything and single-document writes are atomic. This is MongoDB at its best.';
+      } else {
+        klass = 'warn';
+        msg = '🟡 <strong>Works, but.</strong> It\'s bounded and private, so embedding is safe — but you usually query ' + s.child.toLowerCase() +
+              ' on their own, so a separate, indexed collection may serve those queries better.';
+      }
+    } else {
+      queries = 2;
+      growth = 'Bounded (parent stays small)';
+      growthCls = 'good';
+      dup = 'None (single source)';
+      dupCls = 'good';
+      if (s.unbounded){
+        klass = 'ok';
+        msg = '✅ <strong>Right call.</strong> ' + s.child + ' are <strong>unbounded</strong>, so a separate collection keeps the ' + s.parent.toLowerCase() +
+              ' document small and lets you <strong>page</strong> the ' + s.child.toLowerCase() + '. Costs one extra query — worth it.';
+      } else if (s.shared){
+        klass = 'ok';
+        msg = '✅ <strong>Right call.</strong> The ' + s.child.toLowerCase() + ' is <strong>shared</strong>, so referencing keeps <strong>one copy</strong> to ' +
+              'update. One extra lookup, but no duplication and no update-every-copy bug.';
+      } else if (!s.together){
+        klass = 'ok';
+        msg = '✅ <strong>Reasonable.</strong> You usually query ' + s.child.toLowerCase() + ' on their own, so their own indexed collection is a good home.';
+      } else {
+        klass = 'warn';
+        msg = '🟡 <strong>Works, but suboptimal.</strong> ' + s.child + ' are <strong>bounded and always read with</strong> the ' + s.parent.toLowerCase() +
+              ', so referencing costs an <strong>extra query</strong> that embedding would avoid. Embedding is the cleaner choice here.';
+      }
+    }
+    $('e-queries').textContent = queries;
+    $('e-queries').className = 'sv blue';
+    var ge = $('e-growth'); ge.textContent = growth; ge.className = 'sv ' + growthCls;
+    var de = $('e-dup'); de.textContent = dup; de.className = 'sv ' + dupCls;
+    var st = $('e-status'); st.className = 'q-status ' + klass; st.innerHTML = msg;
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  WIDGET 2 — THE REPLICA SET (primary / secondaries / oplog / election)
+  // ══════════════════════════════════════════════════════════════════════
+  var N = 3;
+  var MAJ = Math.floor(N/2) + 1;   // 2
+  var wc = 'maj';                   // write concern: '1' or 'maj'
+  var nodes, primaryId, oplen, lastMsg;
+
+  function rReset(){
+    nodes = [];
+    for (var i = 1; i <= N; i++) nodes.push({ id:i, up:true, pos:0 });
+    primaryId = 1;
+    oplen = 0;
+    lastMsg = null;
+    setRStatus('info', 'Write a few documents, then kill the primary and watch an election.');
+    renderReplica();
+  }
+  function setRStatus(kind, html){ var e=$('r-status'); e.className='q-status '+kind; e.innerHTML=html; }
+  function upNodes(){ return nodes.filter(function(n){ return n.up; }); }
+  function getPrimary(){ return primaryId == null ? null : nodes.find(function(n){ return n.id===primaryId && n.up; }); }
+
+  // reconcile topology: validate/elect a primary, catch secondaries up
+  function reconcile(){
+    var up = upNodes();
+    var rolledBack = 0;
+    if (up.length < MAJ){
+      // lost majority → no primary, read-only
+      primaryId = null;
+    } else {
+      var prim = getPrimary();
+      if (!prim){
+        // elect: choose up node with most-complete oplog (tie → lowest id)
+        up.sort(function(a,b){ return (b.pos - a.pos) || (a.id - b.id); });
+        var winner = up[0];
+        primaryId = winner.id;
+        // the new primary defines the oplog head; ops beyond its pos are rolled back
+        if (winner.pos < oplen){ rolledBack = oplen - winner.pos; }
+        oplen = winner.pos;
+      }
+    }
+    // caught-up: every UP node converges to oplen if a primary exists
+    if (primaryId != null){
+      nodes.forEach(function(n){ if (n.up) n.pos = oplen; });
+    }
+    return rolledBack;
+  }
+
+  function doWrite(){
+    var prim = getPrimary();
+    if (!prim){
+      setRStatus('bad', '🔴 <strong>Write rejected.</strong> No primary — the set lost its majority (' + upNodes().length + '/' + N +
+        ' up), so it\'s <strong>read-only</strong>. MongoDB would rather refuse writes than risk two primaries.');
+      return;
+    }
+    var up = upNodes();
+    // w: majority needs a majority to hold it durably before ack
+    if (wc === 'maj' && up.length < MAJ){
+      setRStatus('bad', '🔴 <strong>w: majority write failed.</strong> Only ' + up.length + '/' + N +
+        ' nodes up — a majority (' + MAJ + ') can\'t acknowledge it. (A w:1 write would ack from the primary, but could roll back.)');
+      return;
+    }
+    oplen++;
+    prim.pos = oplen;
+    // replicate to up secondaries
+    up.forEach(function(n){ if (n.id !== prim.id) n.pos = oplen; });
+    if (wc === 'maj'){
+      setRStatus('ok', '✅ <strong>op #' + oplen + ' committed with w: majority.</strong> ' + up.length + '/' + N +
+        ' nodes hold it — it will <strong>survive any single failover</strong>, because any new primary must win a majority and will have this op.');
+    } else {
+      var onlyPrimary = (up.length === 1);
+      setRStatus('warn', '🟡 <strong>op #' + oplen + ' acked with w: 1</strong> (primary only confirmed). ' +
+        (onlyPrimary
+          ? 'Right now <strong>only the primary</strong> has it — kill the primary and watch it <strong>roll back</strong>.'
+          : 'Secondaries will catch up shortly, but if the primary dies <em>before</em> they copy a w:1 op, that op is <strong>lost</strong>.'));
+    }
+    renderReplica();
+  }
+
+  function toggleNode(id){
+    var n = nodes.find(function(x){ return x.id===id; });
+    n.up = !n.up;
+    var rolled = reconcile();
+    renderReplica();
+    var up = upNodes();
+    if (primaryId == null){
+      setRStatus('bad', '🔴 <strong>Majority lost</strong> (' + up.length + '/' + N + ' up). No primary can be elected, so the set is ' +
+        '<strong>read-only</strong>. Bring a node back to restore the majority. <em>This is the CP choice — the opposite of Cassandra staying writable.</em>');
+    } else if (rolled > 0){
+      setRStatus('bad', '🪦 <strong>Failover with rollback.</strong> Node ' + primaryId + ' was elected primary, but it was missing <strong>' + rolled +
+        ' w:1 op(s)</strong> the old primary never replicated — those are <strong>rolled back (lost)</strong>. This is exactly why important writes use <code>w: majority</code>.');
+    } else if (!n.up){
+      setRStatus('ok', '✅ Node ' + id + ' down, but a <strong>majority (' + up.length + '/' + N + ') remains</strong> — Node ' + primaryId +
+        ' is primary and the set stays fully writable. You can lose a minority with no interruption.');
+    } else {
+      setRStatus('info', '🔄 Node ' + id + ' back up and caught up via the oplog. Node ' + primaryId + ' is primary.');
+    }
+  }
+
+  function renderReplica(){
+    // node pips
+    var wrap = $('r-nodes'); wrap.innerHTML = '';
+    nodes.forEach(function(n){
+      var role = !n.up ? 'down' : (n.id === primaryId ? 'primary' : 'secondary');
+      var ico = !n.up ? '💤' : (n.id === primaryId ? '👑' : '📄');
+      var lbl = !n.up ? 'DOWN' : (n.id === primaryId ? 'PRIMARY' : 'SECONDARY');
+      var pip = document.createElement('div');
+      pip.className = 'node-pip ' + role;
+      pip.innerHTML = '<span class="np-ico">' + ico + '</span>' +
+                      '<span class="np-lbl">Node ' + n.id + '</span>' +
+                      '<span class="np-lbl" style="font-size:.56rem;">' + lbl + '</span>' +
+                      '<span class="np-sub">oplog @ ' + n.pos + '/' + oplen + '</span>' +
+                      '<button class="np-kill" data-nid="' + n.id + '">' + (n.up ? '✕ kill' : '↑ revive') + '</button>';
+      wrap.appendChild(pip);
+    });
+    Array.prototype.forEach.call(wrap.querySelectorAll('.np-kill'), function(b){
+      b.addEventListener('click', function(){ toggleNode(+b.getAttribute('data-nid')); });
+    });
+
+    // oplog strip
+    var ol = $('r-oplog');
+    if (oplen === 0){ ol.innerHTML = '<span class="oplog-empty">— empty — (write a document)</span>'; }
+    else {
+      var h = '';
+      for (var i = 1; i <= oplen; i++){ h += '<div class="op-cell">#' + i + '</div>'; }
+      ol.innerHTML = h;
+    }
+
+    // stats
+    var up = upNodes().length;
+    var ue = $('r-up'); ue.textContent = up + '/' + N; ue.className = 'sv ' + (up >= MAJ ? 'good' : 'bad');
+    var pe = $('r-prim'); pe.textContent = primaryId == null ? 'NONE' : ('Node ' + primaryId); pe.className = 'sv ' + (primaryId==null ? 'bad' : 'warn');
+    var we = $('r-writable'); var ok = primaryId != null; we.textContent = ok ? 'YES' : 'NO'; we.className = 'sv ' + (ok ? 'good' : 'bad');
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('#r-wc .scenario-pill'), function(btn){
+    btn.addEventListener('click', function(){
+      wc = btn.getAttribute('data-wc');
+      Array.prototype.forEach.call(document.querySelectorAll('#r-wc .scenario-pill'), function(b){ b.classList.toggle('active', b===btn); });
+    });
+  });
+  $('r-write').addEventListener('click', doWrite);
+  $('r-reset').addEventListener('click', rReset);
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  roughjs (Excalidraw-style) diagrams
+  // ══════════════════════════════════════════════════════════════════════
+  var NS = 'http://www.w3.org/2000/svg';
+  function makeTxt(svg, x, y, text, color, size, weight, mono, anchor){
+    var t = document.createElementNS(NS, 'text');
+    t.setAttribute('x', x); t.setAttribute('y', y);
+    t.setAttribute('text-anchor', anchor || 'middle');
+    t.setAttribute('fill', color);
+    t.setAttribute('font-size', size);
+    if (weight) t.setAttribute('font-weight', weight);
+    t.setAttribute('font-family', mono ? "'JetBrains Mono',monospace" : "'Inter',system-ui,sans-serif");
+    t.textContent = text;
+    svg.appendChild(t);
+    return t;
+  }
+  function arrow(svg, rs, x1, y1, x2, y2, col, dash){
+    var ang = Math.atan2(y2 - y1, x2 - x1);
+    var opt = { stroke:col, strokeWidth:1.6, roughness:0.9 };
+    if (dash) opt.strokeLineDash = [5,5];
+    svg.appendChild(rs.line(x1, y1, x2, y2, opt));
+    svg.appendChild(rs.line(x2, y2, x2 - 10*Math.cos(ang - 0.4), y2 - 10*Math.sin(ang - 0.4), { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+    svg.appendChild(rs.line(x2, y2, x2 - 10*Math.cos(ang + 0.4), y2 - 10*Math.sin(ang + 0.4), { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+  }
+
+  // ── DIAGRAM 1: the records hall with one Head Clerk ───────────────────
+  function drawAnchorDiagram(){
+    var svg = $('anchor-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+
+    makeTxt(svg, 440, 26, 'THE RECORDS HALL — ONE HEAD CLERK, DEPUTIES COPY THE LOGBOOK', '#e2e8f0', 15, 800);
+    makeTxt(svg, 440, 46, 'one boss owns writes · each folder is a whole document · a vote elects a new boss when it falls', '#94a3b8', 10, 600);
+
+    // Head clerk (primary)
+    svg.appendChild(rs.rectangle(355, 78, 170, 90, { stroke:'#fbbf24', strokeWidth:2.2, roughness:1, fill:'#fbbf2414', fillStyle:'solid' }));
+    makeTxt(svg, 440, 104, '👔 HEAD CLERK', '#fcd34d', 13, 800);
+    makeTxt(svg, 440, 122, '(the PRIMARY)', '#94a3b8', 9, 600);
+    makeTxt(svg, 440, 140, 'the ONLY writer', '#fcd34d', 9.5, 700);
+    makeTxt(svg, 440, 156, 'dictates the oplog', '#94a3b8', 8.5, 600);
+
+    // a write arriving
+    svg.appendChild(rs.rectangle(40, 100, 110, 52, { stroke:'#64748b', strokeWidth:1.7, roughness:1, fill:'#64748b08', fillStyle:'solid' }));
+    makeTxt(svg, 95, 122, '📝 WRITE', '#cbd5e1', 11, 800);
+    makeTxt(svg, 95, 140, 'all writes here', '#94a3b8', 8, 600);
+    arrow(svg, rs, 150, 124, 353, 124, '#fbbf24');
+
+    // oplog (logbook)
+    svg.appendChild(rs.rectangle(355, 188, 170, 40, { stroke:'#86efac', strokeWidth:1.7, roughness:1, fill:'#22c55e10', fillStyle:'solid' }));
+    makeTxt(svg, 440, 205, '📒 OPLOG (logbook)', '#86efac', 10, 800);
+    makeTxt(svg, 440, 220, 'ordered, idempotent ops', '#94a3b8', 7.8, 600);
+    arrow(svg, rs, 440, 168, 440, 186, '#86efac');
+
+    // deputies (secondaries)
+    var deps = [ {x:170, y:300}, {x:620, y:300} ];
+    deps.forEach(function(d, i){
+      svg.appendChild(rs.rectangle(d.x, d.y, 160, 78, { stroke:'#38bdf8', strokeWidth:1.8, roughness:1, fill:'#38bdf80c', fillStyle:'solid' }));
+      makeTxt(svg, d.x+80, d.y+24, '📄 DEPUTY ' + (i+1), '#7dd3fc', 11, 800);
+      makeTxt(svg, d.x+80, d.y+42, '(a SECONDARY)', '#94a3b8', 8.5, 600);
+      makeTxt(svg, d.x+80, d.y+60, 'replays the logbook', '#7dd3fc', 8.3, 700);
+      arrow(svg, rs, 420, 228, d.x + 80, d.y - 4, '#86efac', true);
+    });
+    makeTxt(svg, 440, 262, 'deputies copy every line of the logbook (replication)', '#86efac', 9, 700);
+
+    // election band
+    svg.appendChild(rs.rectangle(170, 400, 540, 44, { stroke:'#a78bfa', strokeWidth:1.8, roughness:1, fill:'#a78bfa10', fillStyle:'solid' }));
+    makeTxt(svg, 440, 421, '🗳️ BOSS FALLS → DEPUTIES VOTE → MAJORITY ELECTS A NEW HEAD CLERK (Raft, Day 32) in seconds', '#c4b5fd', 10.2, 800);
+    makeTxt(svg, 440, 437, 'but no majority present ⇒ NO new boss ⇒ hall goes READ-ONLY (rather unavailable than two bosses) — the CP lean', '#94a3b8', 8.6, 600);
+    arrow(svg, rs, 250, 378, 300, 398, '#a78bfa', true);
+    arrow(svg, rs, 630, 378, 580, 398, '#a78bfa', true);
+
+    // folder = whole document
+    svg.appendChild(rs.rectangle(560, 78, 190, 90, { stroke:'#22c55e', strokeWidth:1.7, roughness:1, fill:'#22c55e0c', fillStyle:'solid' }));
+    makeTxt(svg, 655, 100, '📁 ONE FOLDER =', '#86efac', 10, 800);
+    makeTxt(svg, 655, 116, 'the WHOLE record', '#86efac', 9.5, 700);
+    makeTxt(svg, 655, 134, 'embed what\'s read', '#94a3b8', 8.3, 600);
+    makeTxt(svg, 655, 148, 'together · no joins', '#94a3b8', 8.3, 600);
+    makeTxt(svg, 655, 162, '(≤ 16 MB)', '#fca5a5', 8, 700);
+
+    makeTxt(svg, 440, 470, 'Exactly ONE primary owns writes and dictates an oplog the secondaries copy; on failure a majority election promotes a new primary.', '#cbd5e1', 9.4, 700);
+    makeTxt(svg, 440, 488, 'Each document is a whole object you embed related data into — the mirror image of yesterday\'s leaderless Cassandra ring.', '#86efac', 9.2, 700);
+  }
+
+  // ── DIAGRAM 2: the sharded replica-set architecture ───────────────────
+  function drawArchDiagram(){
+    var svg = $('arch-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+
+    makeTxt(svg, 440, 24, 'MONGODB SHARDED CLUSTER — ROUTER → SHARDS, EACH SHARD A REPLICA SET', '#e2e8f0', 13.5, 800);
+
+    // client
+    svg.appendChild(rs.rectangle(30, 70, 100, 54, { stroke:'#64748b', strokeWidth:1.7, roughness:1, fill:'#64748b08', fillStyle:'solid' }));
+    makeTxt(svg, 80, 94, '📱 CLIENT', '#cbd5e1', 10.5, 800);
+    makeTxt(svg, 80, 111, 'app driver', '#94a3b8', 8, 600);
+
+    // mongos
+    svg.appendChild(rs.rectangle(165, 62, 120, 70, { stroke:'#fbbf24', strokeWidth:2, roughness:1, fill:'#fbbf2410', fillStyle:'solid' }));
+    makeTxt(svg, 225, 86, '🧭 mongos', '#fcd34d', 11, 800);
+    makeTxt(svg, 225, 102, 'router', '#94a3b8', 8.5, 600);
+    makeTxt(svg, 225, 118, 'shard key → shard', '#fcd34d', 7.8, 700);
+    arrow(svg, rs, 130, 97, 163, 97, '#64748b');
+
+    // config servers
+    svg.appendChild(rs.rectangle(165, 150, 120, 46, { stroke:'#a78bfa', strokeWidth:1.6, roughness:1, fill:'#a78bfa10', fillStyle:'solid' }));
+    makeTxt(svg, 225, 169, '🗺️ CONFIG SVRS', '#c4b5fd', 9, 800);
+    makeTxt(svg, 225, 184, 'the chunk map', '#94a3b8', 7.6, 600);
+    arrow(svg, rs, 225, 148, 225, 134, '#a78bfa', true);
+
+    // two shards, each a replica set
+    var shards = [ {x:330, y:70}, {x:620, y:70} ];
+    shards.forEach(function(sh, si){
+      svg.appendChild(rs.rectangle(sh.x, sh.y, 240, 300, { stroke:'#334155', strokeWidth:1.5, roughness:1, fill:'none' }));
+      makeTxt(svg, sh.x+120, sh.y+20, '🧩 SHARD ' + (si+1) + ' — a replica set', '#cbd5e1', 10, 800);
+      // primary
+      svg.appendChild(rs.rectangle(sh.x+45, sh.y+36, 150, 54, { stroke:'#fbbf24', strokeWidth:1.9, roughness:1, fill:'#fbbf2412', fillStyle:'solid' }));
+      makeTxt(svg, sh.x+120, sh.y+58, '👑 PRIMARY', '#fcd34d', 9.5, 800);
+      makeTxt(svg, sh.x+120, sh.y+74, 'takes all writes', '#94a3b8', 7.6, 600);
+      // oplog label
+      makeTxt(svg, sh.x+120, sh.y+104, '📒 oplog ↓', '#86efac', 8, 800);
+      // two secondaries
+      svg.appendChild(rs.rectangle(sh.x+16, sh.y+116, 94, 52, { stroke:'#38bdf8', strokeWidth:1.6, roughness:1, fill:'#38bdf80c', fillStyle:'solid' }));
+      makeTxt(svg, sh.x+63, sh.y+138, '📄 SEC', '#7dd3fc', 9, 800);
+      makeTxt(svg, sh.x+63, sh.y+153, 'replays', '#94a3b8', 7.4, 600);
+      svg.appendChild(rs.rectangle(sh.x+130, sh.y+116, 94, 52, { stroke:'#38bdf8', strokeWidth:1.6, roughness:1, fill:'#38bdf80c', fillStyle:'solid' }));
+      makeTxt(svg, sh.x+177, sh.y+138, '📄 SEC', '#7dd3fc', 9, 800);
+      makeTxt(svg, sh.x+177, sh.y+153, 'replays', '#94a3b8', 7.4, 600);
+      arrow(svg, rs, sh.x+100, sh.y+90, sh.x+63, sh.y+114, '#86efac', true);
+      arrow(svg, rs, sh.x+140, sh.y+90, sh.x+177, sh.y+114, '#86efac', true);
+      // election band
+      svg.appendChild(rs.rectangle(sh.x+16, sh.y+184, 208, 46, { stroke:'#a78bfa', strokeWidth:1.5, roughness:1, fill:'#a78bfa0c', fillStyle:'solid' }));
+      makeTxt(svg, sh.x+120, sh.y+203, '🗳️ primary dies → majority', '#c4b5fd', 8.2, 800);
+      makeTxt(svg, sh.x+120, sh.y+218, 'election promotes a secondary', '#94a3b8', 7.6, 600);
+      // read/write notes
+      svg.appendChild(rs.rectangle(sh.x+16, sh.y+242, 208, 42, { stroke:'#22c55e', strokeWidth:1.4, roughness:1, fill:'#22c55e0a', fillStyle:'solid' }));
+      makeTxt(svg, sh.x+120, sh.y+259, 'w: majority ⇒ survives failover', '#86efac', 7.8, 700);
+      makeTxt(svg, sh.x+120, sh.y+274, 'lose majority ⇒ read-only (CP)', '#94a3b8', 7.6, 600);
+      // router to shard
+      arrow(svg, rs, 285, 97, sh.x - 2, sh.y + 55, '#fbbf24');
+    });
+
+    makeTxt(svg, 450, 125, 'key present ⇒', '#fcd34d', 7.6, 700, false, 'start');
+    makeTxt(svg, 450, 136, '1 shard (fast)', '#fcd34d', 7.6, 700, false, 'start');
+
+    makeTxt(svg, 440, 406, 'Sharding + replication are two independent axes: documents are split across shards by the SHARD KEY, and every shard is a replica set', '#cbd5e1', 9.4, 700);
+    makeTxt(svg, 440, 424, 'with one primary, an oplog, and majority elections. A query with the shard key hits one shard; without it, mongos scatter-gathers across all.', '#86efac', 9.2, 700);
+    // a note band about balancer
+    svg.appendChild(rs.rectangle(230, 440, 420, 44, { stroke:'#fbbf24', strokeWidth:1.5, roughness:1, fill:'#fbbf2408', fillStyle:'solid' }));
+    makeTxt(svg, 440, 460, '⚖️ BALANCER moves & splits chunks to keep shards even · bad shard key ⇒ HOT SHARD', '#fcd34d', 9, 800);
+    makeTxt(svg, 440, 476, '(monotonic/low-cardinality key sends all new writes to one shard — hash it or compound it)', '#94a3b8', 8.2, 600);
+  }
+
+  // ── DIAGRAM 3: the document model — embed vs reference ────────────────
+  function drawDocDiagram(){
+    var svg = $('doc-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+    makeTxt(svg, 440, 24, 'THE DOCUMENT MODEL — EMBED WHAT YOU READ TOGETHER, REFERENCE THE REST', '#e2e8f0', 13.5, 800);
+
+    // LEFT: embed
+    makeTxt(svg, 230, 54, '⬇ EMBED — one folder holds the whole object', '#86efac', 10.5, 800);
+    svg.appendChild(rs.rectangle(40, 68, 380, 150, { stroke:'#22c55e', strokeWidth:1.9, roughness:1, fill:'#22c55e0a', fillStyle:'solid' }));
+    makeTxt(svg, 60, 92, '{ order _id, total, status,', '#cbd5e1', 9.5, 700, true, 'start');
+    // nested items box
+    svg.appendChild(rs.rectangle(66, 104, 320, 44, { stroke:'#86efac', strokeWidth:1.4, roughness:1, fill:'#22c55e0c', fillStyle:'solid' }));
+    makeTxt(svg, 226, 123, 'items: [ {sku,qty,price}, {sku,qty,price} ]', '#86efac', 9, 700, true);
+    makeTxt(svg, 226, 139, '← bounded, read together, private → EMBED', '#94a3b8', 7.8, 600);
+    makeTxt(svg, 60, 170, '  shippingAddress: { street, city, zip } }', '#cbd5e1', 9.5, 700, true, 'start');
+    makeTxt(svg, 230, 198, '✅ ONE read gets everything · single-doc writes are atomic', '#86efac', 8.6, 700);
+
+    // RIGHT: reference
+    makeTxt(svg, 650, 54, '🔗 REFERENCE — point to a separate collection', '#c4b5fd', 10.5, 800);
+    svg.appendChild(rs.rectangle(460, 68, 380, 66, { stroke:'#a78bfa', strokeWidth:1.9, roughness:1, fill:'#a78bfa0a', fillStyle:'solid' }));
+    makeTxt(svg, 650, 92, '{ post _id, title, body,', '#cbd5e1', 9.5, 700, true);
+    makeTxt(svg, 650, 112, '  commentIds live in their OWN collection }', '#c4b5fd', 9, 700, true);
+    // comments collection
+    svg.appendChild(rs.rectangle(460, 150, 380, 56, { stroke:'#7dd3fc', strokeWidth:1.6, roughness:1, fill:'#38bdf80a', fillStyle:'solid' }));
+    makeTxt(svg, 650, 172, 'comments: { postId → P1, author, text, ts }', '#7dd3fc', 9, 700, true);
+    makeTxt(svg, 650, 190, '← unbounded / shared / queried alone → REFERENCE', '#94a3b8', 7.8, 600);
+    arrow(svg, rs, 650, 134, 650, 148, '#7dd3fc');
+    makeTxt(svg, 650, 224, '✅ parent stays small · page the children · one source to update', '#c4b5fd', 8.4, 700);
+
+    // divider
+    svg.appendChild(rs.line(440, 60, 440, 230, { stroke:'#334155', strokeWidth:1.2, roughness:0.8, strokeLineDash:[6,6] }));
+
+    // decision band
+    svg.appendChild(rs.rectangle(90, 250, 700, 46, { stroke:'#fbbf24', strokeWidth:1.8, roughness:1, fill:'#fbbf2410', fillStyle:'solid' }));
+    makeTxt(svg, 440, 270, '🧭 DECISION: read-together + bounded + private → EMBED   ·   unbounded OR shared OR queried-alone → REFERENCE', '#fcd34d', 9.6, 800);
+    makeTxt(svg, 440, 287, 'the 16 MB document limit is the hard backstop on embedding — an unbounded array can simply stop fitting', '#fca5a5', 8.6, 700);
+
+    makeTxt(svg, 440, 325, 'Model for your READS, not for relational tidiness: keep the object whole when you read it whole, split it out when it grows,', '#cbd5e1', 9.3, 700);
+    makeTxt(svg, 440, 343, 'is shared, or is queried on its own. Get this one decision right and MongoDB sings; get it wrong and you blow 16 MB or re-invent joins.', '#86efac', 9.1, 700);
+  }
+
+  function drawAll(){ drawAnchorDiagram(); drawArchDiagram(); drawDocDiagram(); }
+  if (document.readyState === 'complete' || document.readyState === 'interactive') {
+    setTimeout(drawAll, 0);
+  } else {
+    document.addEventListener('DOMContentLoaded', drawAll);
+  }
+
+  // initial widget render
+  buildScenarioPills();
+  renderEmbed();
+  rReset();
+})();
+</script>
+
+</body>
+</html>
