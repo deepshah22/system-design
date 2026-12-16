@@ -1,0 +1,1176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Day 54: Time Series Databases | System Design Mastery</title>
+  <meta name="description" content="Yesterday MongoDB kept your objects whole. Today we specialise for one relentless shape of data: a timestamp and a value, arriving forever, in order. Time series databases (Prometheus, InfluxDB, TimescaleDB) are built for metrics, IoT sensors, and financial ticks — data that is append-mostly, written in time order, almost never updated, and queried by time range. You'll learn why a normal B-tree table buckles under a metrics firehose; the three ideas that make a TSDB special — time-partitioned immutable chunks, specialised compression (delta-of-delta timestamps + XOR floats, ~10x), and an inverted index on tags/labels; downsampling and rollups that summarise old data into coarser resolution; retention that expires old data by dropping whole chunks in O(1); and the one operational hazard that defines the whole field — cardinality (too many unique tag combinations blows up the index). Three live widgets — a Compression Lab, a Retention & Downsampling timeline, and a Cardinality Explorer — plus three Excalidraw-style diagrams: the vitals ward, the TSDB write/query path, and how delta-of-delta compression shrinks a regular signal to almost nothing." />
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { display:flex; align-items:center; gap:.5rem; font-size:.8rem; color:var(--text-muted); margin-bottom:1.5rem; }
+    .breadcrumb a { color: var(--text-muted); } .breadcrumb a:hover { color: var(--accent-light); }
+    .breadcrumb-sep { opacity: .4; }
+    .day-meta { display:flex; align-items:center; gap:.75rem; margin-bottom:1.25rem; flex-wrap:wrap; }
+    .meta-pill { display:inline-flex; align-items:center; gap:.35rem; font-size:.75rem; font-weight:600; color:var(--text-muted); background:var(--bg-card); border:1px solid var(--border); padding:.25rem .65rem; border-radius:20px; }
+    .day-hero h1 { font-size: clamp(1.7rem, 4vw, 2.8rem); margin-bottom: 1rem; }
+    .day-hero .lead { font-size: 1.1rem; color: var(--text-secondary); max-width: 700px; margin-bottom: 1.75rem; }
+    .day-hero-actions { display:flex; gap:.75rem; flex-wrap:wrap; }
+    .page-layout { display:grid; grid-template-columns: 220px 1fr; gap:3rem; align-items:start; margin-top:2.5rem; }
+    @media (max-width: 900px) { .page-layout { grid-template-columns: 1fr; } .toc-sidebar { display:none; } }
+    .toc-sidebar { position: sticky; top: 80px; }
+    .toc-title { font-size:.7rem; font-weight:700; text-transform:uppercase; letter-spacing:.08em; color:var(--text-muted); margin-bottom:.75rem; }
+    .toc a { display:block; font-size:.8rem; color:var(--text-muted); padding:.3rem 0; border-left:2px solid transparent; padding-left:.75rem; text-decoration:none; transition:all .15s; }
+    .toc a:hover, .toc a.active { color: var(--accent-light); border-left-color: var(--accent); }
+    section { margin-bottom: 2.75rem; }
+    section h2 { font-size: 1.5rem; margin-bottom: 1rem; }
+    section h3 { font-size: 1.1rem; margin: 1.25rem 0 .6rem; }
+    section p, section li { color: var(--text-secondary); line-height: 1.75; }
+    .algo-table { width:100%; border-collapse: collapse; margin: 1rem 0; font-size: .88rem; }
+    .algo-table th, .algo-table td { border:1px solid var(--border); padding:.6rem .8rem; text-align:left; vertical-align:top; }
+    .algo-table th { background: var(--bg-secondary); }
+    .algo-table code { white-space: nowrap; }
+    .page-nav { display:flex; justify-content:space-between; padding-top:2rem; border-top:1px solid var(--border); font-size:.9rem; gap:1rem; }
+    .page-nav a { color: var(--accent); text-decoration:none; font-weight:600; }
+    .coming-soon-link { opacity: .5; pointer-events: none; }
+    .diagram-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; margin: 1rem 0; overflow-x:auto; }
+    .diagram-box svg { display:block; margin: 0 auto; }
+    .flow-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.25rem 1.5rem; margin: 1rem 0; }
+    .flow-step { display:flex; gap:.75rem; align-items:flex-start; padding:.6rem 0; border-bottom:1px dashed var(--border); }
+    .flow-step:last-child { border-bottom:none; }
+    .flow-step strong { color: var(--text-primary); }
+    .flow-step > span.n { font-weight:800; color: var(--accent-light); min-width:1.6rem; font-family:'JetBrains Mono',monospace; }
+    .pillar-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:1rem; margin:1rem 0 1.5rem; }
+    .pillar-card { background: var(--bg-card); border:1px solid var(--border); border-left-width:4px; border-radius: var(--radius); padding:1rem 1.2rem; }
+    .pillar-card.conf { border-left-color:#38bdf8; } .pillar-card.integ { border-left-color:#a78bfa; } .pillar-card.avail { border-left-color:#22c55e; } .pillar-card.amber { border-left-color:#fbbf24; }
+    .pillar-card h4 { margin:0 0 .4rem; font-size:1.02rem; display:flex; align-items:center; gap:.4rem; }
+    .pillar-card.conf h4 { color:#7dd3fc; } .pillar-card.integ h4 { color:#c4b5fd; } .pillar-card.avail h4 { color:#86efac; } .pillar-card.amber h4 { color:#fcd34d; }
+    .pillar-card p { margin:.25rem 0; font-size:.83rem; }
+    .code-label { font-size:.68rem; text-transform:uppercase; letter-spacing:.06em; color:var(--text-muted); margin:1rem 0 .1rem; font-weight:700; }
+    .mode-toggle { display:inline-flex; gap:.4rem; background:var(--bg-secondary); padding:.3rem; border-radius:10px; margin-bottom:1.1rem; border:1px solid var(--border); flex-wrap:wrap; }
+    .mode-toggle button { border:none; background:transparent; color:var(--text-muted); font-weight:700; font-size:.82rem; padding:.45rem .9rem; border-radius:7px; cursor:pointer; transition:all .15s; }
+    .mode-toggle button.active { background: var(--accent); color:#fff; }
+    .sim-panel { display:none; } .sim-panel.active { display:block; }
+    .q-status { text-align:center; font-weight:700; font-size:.88rem; padding:.55rem 1rem; border-radius: var(--radius); margin:.75rem 0 1rem; line-height:1.6; }
+    .q-status.ok { background:#22c55e18; color:#22c55e; border:1px solid #22c55e55; }
+    .q-status.warn { background:#f59e0b18; color:#fbbf24; border:1px solid #f59e0b55; }
+    .q-status.bad { background:#fb718518; color:#fb7185; border:1px solid #fb718555; }
+    .q-status.info { background:#38bdf818; color:#7dd3fc; border:1px solid #38bdf855; }
+    .sim-controls { display:flex; gap:.6rem; flex-wrap:wrap; align-items:center; margin:.5rem 0 1rem; }
+    .stat-row { display:flex; gap:.6rem; flex-wrap:wrap; margin:.9rem 0; }
+    .stat-chip { flex:1; min-width:110px; background:var(--bg-card); border:1px solid var(--border); border-radius:var(--radius); padding:.6rem .8rem; text-align:center; }
+    .stat-chip .sv { font-size:1.2rem; font-weight:800; color:var(--text-primary); font-family:'JetBrains Mono',monospace; }
+    .stat-chip .sv.good { color:#86efac; } .stat-chip .sv.warn { color:#fbbf24; } .stat-chip .sv.blue { color:#7dd3fc; } .stat-chip .sv.bad { color:#fca5a5; } .stat-chip .sv.violet { color:#c4b5fd; }
+    .stat-chip .sl { font-size:.65rem; text-transform:uppercase; letter-spacing:.04em; color:var(--text-muted); margin-top:.2rem; }
+    .rule-box { background:var(--bg-secondary); border:1px solid var(--border); border-radius:var(--radius); padding:.9rem 1.1rem; margin:1rem 0; font-size:.84rem; }
+    .rule-box code { font-family:'JetBrains Mono',monospace; color:#7dd3fc; }
+    .diagram-caption { font-size:.76rem; color:var(--text-muted); text-align:center; margin-top:.3rem; }
+    .range-wrap { display:flex; align-items:center; gap:.6rem; font-size:.8rem; color:var(--text-muted); flex-wrap:wrap; }
+    .range-wrap input[type=range] { accent-color:#8b5cf6; flex:1; min-width:160px; }
+    .scenario-pick { display:flex; gap:.45rem; flex-wrap:wrap; margin:.3rem 0 .8rem; }
+    .scenario-pill { border:1.5px solid var(--border); background:#0b1120; color:#cbd5e1; border-radius:8px; padding:.45rem .7rem; font-size:.78rem; font-weight:700; cursor:pointer; transition:all .15s; }
+    .scenario-pill.active { border-color:#8b5cf6; background:#8b5cf618; color:#c4b5fd; }
+    /* ── compression bars ─────────────────────────────── */
+    .cmp-bar-wrap { margin:.5rem 0; }
+    .cmp-bar-label { font-size:.72rem; color:#94a3b8; display:flex; justify-content:space-between; margin-bottom:.2rem; font-family:'JetBrains Mono',monospace; }
+    .cmp-bar-track { height:26px; background:#0b1120; border:1.5px solid var(--border); border-radius:7px; overflow:hidden; }
+    .cmp-bar-fill { height:100%; display:flex; align-items:center; justify-content:flex-end; padding-right:.5rem; font-size:.68rem; font-weight:800; color:#0b1120; font-family:'JetBrains Mono',monospace; transition:width .35s; white-space:nowrap; }
+    .cmp-bar-fill.raw { background:linear-gradient(90deg,#fb7185,#f43f5e); }
+    .cmp-bar-fill.cmp { background:linear-gradient(90deg,#34d399,#22c55e); }
+    .tech-row { display:flex; gap:.5rem; flex-wrap:wrap; margin:.6rem 0; }
+    .tech-chip { flex:1; min-width:150px; background:#0b1120; border:1.5px solid var(--border); border-radius:8px; padding:.5rem .7rem; font-size:.72rem; }
+    .tech-chip b { color:#7dd3fc; font-family:'JetBrains Mono',monospace; }
+    /* ── retention timeline ───────────────────────────── */
+    .ret-track { display:flex; height:46px; border-radius:8px; overflow:hidden; border:1.5px solid var(--border); margin:.6rem 0 .3rem; }
+    .ret-seg { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; font-size:.6rem; font-weight:800; color:#0b1120; text-align:center; line-height:1.2; position:relative; }
+    .ret-seg.hot { background:#fca5a5; } .ret-seg.warm { background:#fcd34d; } .ret-seg.cold { background:#7dd3fc; } .ret-seg.gone { background:#475569; color:#94a3b8; }
+    .ret-marker { position:relative; height:14px; margin-bottom:.3rem; }
+    .ret-pin { position:absolute; transform:translateX(-50%); font-size:.9rem; transition:left .2s; }
+    /* ── cardinality ──────────────────────────────────── */
+    .card-tag { display:flex; align-items:center; gap:.6rem; margin:.45rem 0; flex-wrap:wrap; }
+    .card-tag .ct-name { min-width:120px; font-family:'JetBrains Mono',monospace; font-size:.76rem; color:#cbd5e1; font-weight:700; }
+    .card-tag .ct-val { min-width:70px; text-align:right; font-family:'JetBrains Mono',monospace; font-size:.76rem; color:#fcd34d; }
+    .toggle-pill { display:inline-flex; align-items:center; gap:.4rem; font-size:.78rem; font-weight:700; color:#cbd5e1; cursor:pointer; user-select:none; border:1.5px solid var(--border); background:#0b1120; border-radius:8px; padding:.35rem .65rem; }
+    .toggle-pill.on { border-color:#fb7185; background:#fb718518; color:#fca5a5; }
+    .big-num { font-family:'JetBrains Mono',monospace; font-weight:800; font-size:1.5rem; }
+  </style>
+</head>
+<body>
+
+<nav class="nav">
+  <div class="container nav-inner">
+    <a href="../index.html" class="nav-logo"><span class="nav-logo-icon">⚙</span> System Design Mastery</a>
+    <div class="nav-center">
+      <div class="nav-progress-bar"><div class="nav-progress-fill"></div></div>
+      <span class="nav-progress-label">0/90 days</span>
+    </div>
+    <div class="nav-actions"><a href="../index.html" class="btn btn-ghost btn-sm">← All Days</a></div>
+  </div>
+</nav>
+
+<div class="day-hero">
+  <div class="container">
+    <div class="breadcrumb">
+      <a href="../index.html">Home</a><span class="breadcrumb-sep">/</span>
+      <a href="../index.html#phases">Phase 2: Intermediate Systems</a><span class="breadcrumb-sep">/</span>
+      <span>Day 54</span>
+    </div>
+    <div class="day-meta">
+      <span class="meta-pill">📅 Day 54 of 90</span>
+      <span class="meta-pill">⏱ ~42 min read</span>
+      <span class="meta-pill">📗 Phase 2 — Intermediate Systems</span>
+      <span class="meta-pill">🗂 Week 8 — Advanced Storage</span>
+    </div>
+    <h1>Time Series Databases<br><span style="color:var(--accent)">Built for Data That Only Flows Forward</span></h1>
+    <p class="lead">
+      Cassandra and MongoDB were <strong>general-purpose</strong> stores, flexible about the shape of your data. Today we go the other way and
+      <em>specialise</em> for one relentless shape: a <strong>timestamp and a value</strong>, arriving forever, in order — your servers' CPU every 10 seconds,
+      a factory's sensors every second, a stock's price on every tick. This data is <strong>append-mostly</strong> (you write the latest point; you almost never
+      update or delete an old one), written in <strong>time order</strong>, and read back by <strong>time range</strong> (“show me the last hour”). A
+      <strong>time series database</strong> — Prometheus, InfluxDB, TimescaleDB — is a store tuned end-to-end for exactly that. From one shape flow all its
+      tricks: <strong>time-partitioned immutable chunks</strong>, jaw-dropping <strong>compression</strong> (delta-of-delta timestamps + XOR floats, often
+      ~10×), an <strong>inverted index</strong> on tags, <strong>downsampling</strong> that summarises old data into coarser resolution, and
+      <strong>retention</strong> that deletes by dropping a whole chunk at once. And one hazard rules the whole field — <strong>cardinality</strong>. You'll run
+      three live widgets — a <strong>Compression Lab</strong>, a <strong>Retention &amp; Downsampling</strong> timeline, and a <strong>Cardinality
+      Explorer</strong> — and study three Excalidraw-style diagrams.
+    </p>
+    <div class="day-hero-actions">
+      <button id="mark-complete-btn" class="btn btn-primary">Mark as Complete</button>
+      <a href="#practice" class="btn btn-ghost">Practice Questions</a>
+    </div>
+  </div>
+</div>
+
+<div class="container">
+  <div class="page-layout">
+
+    <aside class="toc-sidebar">
+      <nav class="toc">
+        <div class="toc-title">On this page</div>
+        <a href="#anchor">Visual Anchor</a>
+        <a href="#story">The Story</a>
+        <a href="#model">Mental Model</a>
+        <a href="#sim">Try It Yourself</a>
+        <a href="#why">Why This Exists</a>
+        <a href="#shape">The Shape of the Data</a>
+        <a href="#chunks">Time-Partitioned Chunks</a>
+        <a href="#compress">Compression</a>
+        <a href="#rollup">Downsampling &amp; Retention</a>
+        <a href="#cardinality">Cardinality: The Hazard</a>
+        <a href="#landscape">The Landscape</a>
+        <a href="#tradeoffs">The Hard Parts</a>
+        <a href="#palace">Memory Palace</a>
+        <a href="#graph">Connections</a>
+        <a href="#mistakes">Common Mistakes</a>
+        <a href="#recall">Active Recall</a>
+        <a href="#realworld">Real-World Engineering</a>
+        <a href="#flashcards">Flashcards</a>
+        <a href="#practice">Memory Test</a>
+        <a href="#takeaway">Takeaway</a>
+      </nav>
+    </aside>
+
+    <main>
+
+      <section id="anchor">
+        <h2>Visual Memory Anchor</h2>
+        <div class="anchor-card">
+          <div class="anchor-emoji">🏥 💓 📈 🗜️ 🗑️</div>
+          <div class="anchor-text">
+            <h4>Picture this</h4>
+            <p>Picture a hospital <strong>vitals ward</strong>. Along one wall is a row of heart monitors, one per patient, each drawing an endless line:
+            a reading, then another, then another — <em>beep, beep, beep</em> — a <strong>timestamp and a value</strong>, forever, always the newest at the
+            right-hand edge. Nobody ever walks up and <em>edits</em> a heartbeat from twenty minutes ago; the line only ever grows to the right. That is the
+            entire personality of time-series data: <strong>append-only, in time order, read by range</strong> (“show me the last hour of patient 7”). A patient
+            isn't just “heart rate” — it's heart rate <em>for bed 12, ward B, the night shift</em>. Those labels — <strong>tags</strong> — are how you find the
+            one line you want among thousands.</p>
+            <p>Now look closer at how the ward <em>stores</em> all this without drowning in paper. First, the readings barely change second to second: 72 bpm,
+            72, 73, 72… so the nurse doesn't write the full number every time — she writes only the <strong>difference from what you'd expect</strong>, and when
+            the beeps come at a steady rhythm she can write “same gap as before” in almost no ink at all. That is <strong>compression</strong>, and because the
+            data is so regular it shrinks by roughly ten-to-one. Second, the monitor keeps only the <strong>last few hours at full detail</strong> live on the
+            screen (that's the fast, in-memory part); everything older gets rolled onto a long paper chart where, to save space, the detailed second-by-second
+            trace is <strong>summarised into one dot per minute, then one per hour</strong> — you lose the fine wiggles but keep the shape. That summarising is
+            <strong>downsampling</strong>. Third, charts older than the ward's policy — say a year — are <strong>shredded whole</strong>, the entire roll at
+            once, not snipped line by line. That wholesale shredding is <strong>retention by dropping a chunk</strong>, and it's why deleting old data in a TSDB
+            is nearly free.</p>
+            <p>And here's the one thing that can bring the whole ward to its knees. The monitors are organised by their <em>label combination</em> — ward + bed +
+            shift. Keep the labels sensible and there are a few thousand monitors: manageable. But suppose some well-meaning technician decides to add the
+            <em>patient's exact arrival timestamp</em> as a label, so every single admission becomes a brand-new, never-repeating monitor. Now instead of a few
+            thousand lines you have millions of one-reading lines, and the <strong>directory you use to find a monitor</strong> — the index of all label
+            combinations — explodes until the ward can't even look anything up. That runaway explosion of unique label combinations is
+            <strong>cardinality</strong>, and it is the single most common way a time-series system falls over.</p>
+            <p>Hold the whole picture: <strong>a wall of monitors each drawing an append-only line of (timestamp, value) found by its tags; readings compressed
+            by writing only the differences; the last few hours kept at full detail and older data summarised coarser and coarser; very old data shredded a whole
+            chart at a time; and one deadly failure mode — too many unique label combinations (cardinality) exploding the directory.</strong> That ward
+            <em>is</em> a time series database.</p>
+          </div>
+        </div>
+
+        <div class="diagram-box">
+          <svg id="anchor-diagram" width="880" height="470" viewBox="0 0 880 470"></svg>
+          <div class="diagram-caption">The vitals ward: each monitor draws an append-only line of (timestamp, value) identified by its tags; recent readings stay at full detail in memory, older ones are compressed into immutable chunks and then downsampled to coarser resolution, and the oldest whole charts are shredded at once (retention). Add a never-repeating label and the directory of series explodes — that is cardinality.</div>
+        </div>
+      </section>
+
+      <section id="story">
+        <h2>The Story</h2>
+        <div class="story-box">
+          <p>
+            <span class="story-character">Devi</span> ran the observability team for the same company whose store we'd been designing all week. Her job was the
+            monitoring system: every server, container and service emitted <em>metrics</em> — CPU, memory, request latency, error counts — scraped every
+            <strong>10 seconds</strong>. Twenty thousand instances, two hundred metrics each, is <strong>four hundred thousand numbers every ten seconds</strong>,
+            around <em>forty thousand points per second</em>, forever. Her first instinct was the tool she trusted: a relational table —
+            <code>(timestamp, metric_name, instance, value)</code> — with an index on timestamp and metric so she could query ranges.
+          </p>
+          <p>
+            It fell over within a week. The <strong>B-tree index</strong> (Day&nbsp;11) was the problem: every one of those 40,000 inserts a second had to find
+            its place in a tree that was itself growing by billions of rows, so writes turned into a storm of <strong>random disk I/O</strong> and the index grew
+            nearly as large as the data. Each row carried a full 8-byte timestamp and an 8-byte float even though consecutive readings were nearly identical and
+            arrived at a perfectly regular 10-second beat — enormous, pointless duplication. And when she tried to <em>delete</em> last month's data to reclaim
+            space, the <code>DELETE ... WHERE timestamp &lt; …</code> scanned and removed billions of rows one at a time, hammering the database for hours while
+            new metrics were still pouring in. The relational database was <em>fighting the shape of the data</em> at every step.
+          </p>
+          <p>
+            So Devi moved the metrics onto a <strong>time series database</strong>, and every one of those pains inverted into a strength. Because the data is
+            append-mostly and time-ordered, the TSDB stored it in <strong>time-partitioned chunks</strong> — recent writes land in an in-memory “head” block and
+            are flushed to <em>immutable, compressed</em> files; no giant live B-tree to churn. Because consecutive readings barely change and arrive at a
+            regular interval, <strong>delta-of-delta</strong> timestamp encoding and <strong>XOR</strong> float encoding shrank the data roughly <strong>10×</strong>
+            — the regular 10-second beat compressed to almost nothing. Dropping last month's data became <strong>deleting a few whole chunk files</strong> — an
+            O(1) operation, done in milliseconds. And she set a <strong>downsampling</strong> rule so that after two weeks the raw 10-second points were rolled up
+            into 1-minute and then 1-hour averages, keeping years of dashboards cheap. Then she hit the field's signature trap: an engineer added
+            <code>user_id</code> as a metric label “to break latency down per user,” and the number of unique series exploded from thousands into the
+            <em>millions</em> — a <strong>cardinality</strong> blow-up that nearly OOM-killed the whole cluster. She pulled that label out, and the ward was calm
+            again. Same company as Marcus and Priya, a third database — because her workload was <em>a firehose of timestamped numbers, read by range, kept cheap
+            for years</em>, and that is precisely what a TSDB is for.
+          </p>
+        </div>
+      </section>
+
+      <section id="model">
+        <div class="model-card">
+          <div class="model-label">What should stay in your head</div>
+          <div class="model-statement">A <strong>time series database</strong> is a store specialised for one shape of data: <strong>(timestamp, value)</strong>
+          points, tagged with labels, that are <strong>append-mostly, written in time order, and queried by time range</strong>. That single assumption lets it
+          win where a general database struggles. <strong>(1) Storage is time-partitioned into immutable chunks:</strong> recent data lives in a small in-memory
+          <em>head</em> block (plus a write-ahead log), then is flushed to <em>immutable, compressed</em> files organised by time window — so there is no giant
+          live B-tree to thrash, and writes are cheap sequential appends. <strong>(2) Compression is the superpower:</strong> because timestamps arrive at regular
+          intervals and values barely change, <em>delta-of-delta</em> encoding on timestamps and <em>XOR</em> encoding on floats (the Facebook “Gorilla” scheme)
+          routinely shrink data ~10× — a point can cost barely more than a bit. <strong>(3) You find series by an inverted index on tags:</strong> a series is a
+          metric name + a set of label key/values (<code>cpu{host=a,region=eu}</code>); an inverted index maps each label to the series that have it, so
+          time-range queries filtered by tag are fast. <strong>(4) Old data is managed automatically:</strong> <em>downsampling</em> (rollups / continuous
+          aggregates) summarises old points into coarser resolution, and <em>retention</em> expires old data by <em>dropping whole chunks</em> in O(1) rather than
+          deleting rows. <strong>(5) The defining hazard is cardinality:</strong> the number of <em>unique</em> series = the product of your tag value counts, and
+          putting an unbounded field (a user id, a request id, a raw timestamp) in a tag makes that product explode and blows up the index and memory. One-line
+          test: <em>a database that assumes your data only flows forward in time — so it appends into time-chunks, compresses the regularity away, summarises and
+          expires the old, and lives or dies by how many unique tag combinations you create.</em></div>
+        </div>
+      </section>
+
+      <section id="sim">
+        <h2>Try It Yourself — Compress, Expire, and Explode a Time Series</h2>
+        <div class="sim-box">
+          <p>Three demos for the three ideas that make a TSDB a TSDB. In the <strong>Compression Lab</strong> you pick a real signal and watch delta-of-delta
+          timestamps and XOR floats shrink it — and see why a <em>regular, slow-moving</em> signal shrinks far more than a jumpy one. In <strong>Retention &amp;
+          Downsampling</strong> you slide through time and watch data drop from full resolution to minute, to hour, then vanish entirely — and watch the storage
+          cost collapse. In the <strong>Cardinality Explorer</strong> you add tags and watch the number of unique series (and the index memory) multiply — then
+          add the one forbidden tag and watch it explode.</p>
+
+          <div class="mode-toggle" id="mode-toggle">
+            <button class="active" data-mode="compress">🗜️ Compression Lab</button>
+            <button data-mode="retention">⏳ Retention &amp; Downsampling</button>
+            <button data-mode="cardinality">🏷️ Cardinality Explorer</button>
+          </div>
+
+          <!-- ───────────── WIDGET 1: COMPRESSION LAB ───────────── -->
+          <div class="sim-panel active" id="panel-compress">
+            <p style="font-size:.82rem;color:var(--text-muted);margin:.2rem 0 .4rem;">A raw point is a 16-byte pair: an 8-byte timestamp + an 8-byte float. A TSDB
+            stores the <em>difference</em> instead. <strong>Timestamps:</strong> a regular interval means the gap-between-gaps (<em>delta-of-delta</em>) is
+            <code>0</code> — storable in a single bit. <strong>Values:</strong> consecutive floats are XOR'd, and when they're similar the result is mostly zeros,
+            storable in a byte or two. Pick a signal and watch the bars.</p>
+
+            <div class="scenario-pick" id="c-scenarios"></div>
+            <div class="scn-facts" id="c-facts" style="display:flex;gap:.5rem;flex-wrap:wrap;margin:.4rem 0 .8rem;font-size:.7rem;"></div>
+
+            <div class="code-label">Bytes per data point (raw 16 B vs TSDB-compressed)</div>
+            <div class="cmp-bar-wrap">
+              <div class="cmp-bar-label"><span>Raw row (int64 ts + float64)</span><span id="c-raw-lbl">16.0 B</span></div>
+              <div class="cmp-bar-track"><div class="cmp-bar-fill raw" id="c-raw-bar" style="width:100%;">16 B</div></div>
+            </div>
+            <div class="cmp-bar-wrap">
+              <div class="cmp-bar-label"><span>TSDB compressed (Δ-of-Δ ts + XOR value)</span><span id="c-cmp-lbl">1.5 B</span></div>
+              <div class="cmp-bar-track"><div class="cmp-bar-fill cmp" id="c-cmp-bar" style="width:10%;">1.5 B</div></div>
+            </div>
+
+            <div class="tech-row">
+              <div class="tech-chip">⏱ <b>Timestamp</b><br><span id="c-ts-note">regular 10s → Δ-of-Δ = 0 → ~1 bit</span></div>
+              <div class="tech-chip">📊 <b>Value</b><br><span id="c-val-note">slow drift → XOR mostly zeros → ~1.4 B</span></div>
+            </div>
+
+            <div class="stat-row">
+              <div class="stat-chip"><div class="sv good" id="c-ratio">10.5×</div><div class="sl">Compression ratio</div></div>
+              <div class="stat-chip"><div class="sv bad" id="c-raw-tot">16 MB</div><div class="sl">Raw, 1M points</div></div>
+              <div class="stat-chip"><div class="sv good" id="c-cmp-tot">1.5 MB</div><div class="sl">Compressed, 1M points</div></div>
+            </div>
+
+            <div class="q-status info" id="c-status">Pick a signal to see how its regularity decides its compression.</div>
+          </div>
+
+          <!-- ───────────── WIDGET 2: RETENTION & DOWNSAMPLING ───────────── -->
+          <div class="sim-panel" id="panel-retention">
+            <p style="font-size:.82rem;color:var(--text-muted);margin:.2rem 0 .4rem;">A typical lifecycle policy: keep <strong>raw</strong> 10-second points for 2
+            days (hot, in memory/SSD), roll up to <strong>1-minute</strong> averages for 30 days (warm), roll up to <strong>1-hour</strong> averages for a year
+            (cold, cheap object storage), then <strong>drop</strong> the whole chunk. Slide to “how old is the data you're asking for?” and watch its resolution,
+            where it lives, and what it costs.</p>
+
+            <div class="ret-marker"><span class="ret-pin" id="ret-pin" style="left:1%;">🔎</span></div>
+            <div class="ret-track">
+              <div class="ret-seg hot" style="flex:2;">RAW 10s<br>0–2 days</div>
+              <div class="ret-seg warm" style="flex:4;">1-MIN<br>2–30 days</div>
+              <div class="ret-seg cold" style="flex:8;">1-HOUR<br>30–365 days</div>
+              <div class="ret-seg gone" style="flex:3;">DROPPED<br>&gt; 365 days</div>
+            </div>
+
+            <div class="range-wrap" style="margin:.8rem 0;">
+              <span>now</span>
+              <input type="range" id="ret-range" min="0" max="500" value="5" />
+              <span>500 days ago</span>
+            </div>
+
+            <div class="stat-row">
+              <div class="stat-chip"><div class="sv blue" id="ret-age">5 days</div><div class="sl">Data age</div></div>
+              <div class="stat-chip"><div class="sv good" id="ret-res">1-minute</div><div class="sl">Resolution kept</div></div>
+              <div class="stat-chip"><div class="sv violet" id="ret-loc">SSD (warm)</div><div class="sl">Where it lives</div></div>
+              <div class="stat-chip"><div class="sv warn" id="ret-pts">1,440</div><div class="sl">Points kept / day</div></div>
+            </div>
+
+            <div class="q-status info" id="ret-status">Slide through time to watch resolution degrade and storage collapse.</div>
+          </div>
+
+          <!-- ───────────── WIDGET 3: CARDINALITY EXPLORER ───────────── -->
+          <div class="sim-panel" id="panel-cardinality">
+            <p style="font-size:.82rem;color:var(--text-muted);margin:.2rem 0 .4rem;">A unique <strong>series</strong> is one metric + one combination of tag
+            values. The number of series is the <strong>product</strong> of each tag's value count — not the sum. Each live series costs memory for its index
+            entry and in-flight chunk (~3&nbsp;KB here). Add tags and watch the product climb — then flip the forbidden <code>user_id</code> tag and watch it
+            detonate.</p>
+
+            <div class="code-label">Tag value counts (series = metric × the product of these)</div>
+            <div id="card-tags"></div>
+
+            <div class="card-tag" style="margin-top:.6rem;">
+              <span class="ct-name">+ user_id</span>
+              <button class="toggle-pill" id="card-userid">☠️ add user_id as a tag (× 100,000)</button>
+            </div>
+
+            <div class="stat-row" style="margin-top:1rem;">
+              <div class="stat-chip"><div class="sv" id="card-series">—</div><div class="sl">Unique series</div></div>
+              <div class="stat-chip"><div class="sv" id="card-mem">—</div><div class="sl">Est. index + head memory</div></div>
+            </div>
+
+            <div class="q-status info" id="card-status">Adjust the tags and watch the series count multiply.</div>
+          </div>
+        </div>
+      </section>
+
+      <section id="why">
+        <h2>Why This Exists</h2>
+        <p>Every general-purpose database we've met — relational (Day&nbsp;8), Cassandra (Day&nbsp;52), MongoDB (Day&nbsp;53) — is built to let you
+        <em>update any record and query it any way</em>. That generality has a cost, and time-series workloads expose it brutally. Monitoring, IoT and financial
+        data share a shape so specific that a database can throw away generality and win enormously. Four pressures created the TSDB:</p>
+        <div class="pillar-grid">
+          <div class="pillar-card avail"><h4>🌊 Ingest is a firehose</h4><p>Metrics and sensors produce millions of points per second, forever. A live B-tree
+          index (Day&nbsp;11) turns every insert into random I/O and bloats to the size of the data. <strong>The design:</strong> append into immutable
+          time-chunks, no giant live index — writes become sequential.</p></div>
+          <div class="pillar-card integ"><h4>🗜️ The data is wildly redundant</h4><p>Readings arrive on a regular beat and barely change. Storing a full 8-byte
+          timestamp and float each time is almost all duplication. <strong>The design:</strong> store <em>differences</em> (delta-of-delta + XOR) so a regular
+          signal costs ~1 bit per point.</p></div>
+          <div class="pillar-card amber"><h4>🗑️ Old data must expire cheaply</h4><p>You keep years of history but can't pay to store it all at full resolution,
+          and deleting billions of old rows one-by-one is ruinous. <strong>The design:</strong> downsample old data to coarser resolution and delete by dropping
+          whole chunks (O(1)).</p></div>
+          <div class="pillar-card conf"><h4>🔎 Queries are time-range + aggregate</h4><p>Nobody asks “find the row where value = 73.2.” They ask “average CPU
+          per minute for these hosts over the last 6 hours.” <strong>The design:</strong> an inverted index on tags + time-ordered chunks + built-in windowed
+          aggregation (rate, avg, percentiles).</p></div>
+        </div>
+        <p>The throughline: a TSDB is a database that has <strong>given up the freedom to update and query arbitrarily in exchange for assuming your data only
+        flows forward in time</strong>. Every design choice — immutable time-chunks, differential compression, downsampling, chunk-drop retention, tag indexing —
+        is a direct payoff of that one assumption. It is the purest example this course has shown of a principle you'll see again and again: <em>a specialised
+        store beats a general one precisely when, and only when, your data truly has the shape it assumes.</em> Feed a TSDB relational, frequently-updated, or
+        high-cardinality data and it is <em>worse</em> than a plain database — the specialisation cuts both ways.</p>
+      </section>
+
+      <section id="shape">
+        <h2>The Shape of the Data</h2>
+        <p>Everything about a TSDB follows from precisely defining what it stores. A <strong>data point</strong> is a <strong>(timestamp, value)</strong> pair.
+        A <strong>series</strong> is a named stream of those points identified by a <strong>metric name plus a set of tags (labels)</strong> — for example
+        <code>http_requests_total{method="GET", host="web-3", region="eu"}</code>. The tags are what let you slice the data (“all GET requests in <code>eu</code>”),
+        and — crucially — the unique combination of tag values is what <em>defines</em> a distinct series.</p>
+        <table class="algo-table">
+          <tr><th>Property</th><th>Time-series workload</th><th>Why it matters</th></tr>
+          <tr><td><strong>Write pattern</strong></td><td>Append-only, newest timestamp last</td><td>No in-place updates → chunks can be immutable + compressed.</td></tr>
+          <tr><td><strong>Update/delete</strong></td><td>Almost never per-point</td><td>Deletes are by time range → drop whole chunks, not rows.</td></tr>
+          <tr><td><strong>Read pattern</strong></td><td>By time range + tag filter, aggregated</td><td>Favours time-ordered storage + an inverted tag index.</td></tr>
+          <tr><td><strong>Value redundancy</strong></td><td>High (slow drift, regular interval)</td><td>Differential compression shrinks it ~10×.</td></tr>
+          <tr><td><strong>Recency bias</strong></td><td>Recent data queried most, kept finest</td><td>Hot-in-memory head + downsampled cold history.</td></tr>
+        </table>
+        <p>Two sub-flavours are worth naming. <strong>Metrics</strong> (monitoring) are regular, numeric, and tolerate loss — a dropped CPU sample barely matters;
+        Prometheus is the archetype. <strong>Events / ticks</strong> (IoT, finance, analytics) can be irregular and are often lossless and higher-value; InfluxDB
+        and TimescaleDB lean here. The storage ideas are shared; the durability and exactness requirements differ.</p>
+        <div class="rule-box">
+          A TSDB stores <strong>series</strong> = <em>metric name + tag set</em>, each an append-only stream of <strong>(timestamp, value)</strong> points. The
+          workload is <strong>append-mostly, time-ordered, range-and-aggregate-queried, highly redundant, and recency-biased</strong> — and every design decision
+          is a payoff of those five facts.
+        </div>
+      </section>
+
+      <section id="chunks">
+        <h2>Time-Partitioned Immutable Chunks</h2>
+        <p>The first idea is how a TSDB avoids the B-tree storm that killed Devi's relational table. Instead of one ever-growing indexed table, it splits storage
+        by <strong>time window</strong> into <strong>chunks</strong> (TimescaleDB calls them <em>hypertable chunks</em>; Prometheus calls them <em>blocks</em>,
+        typically 2-hour windows). The write path looks like this:</p>
+        <div class="flow-box">
+          <div class="flow-step"><span class="n">1</span><div><strong>Write-ahead log (WAL).</strong> Each incoming point is first appended to a WAL on disk —
+          a sequential write (fast) that makes the point durable even before it's organised (the same WAL idea from relational and MongoDB).</div></div>
+          <div class="flow-step"><span class="n">2</span><div><strong>In-memory head block.</strong> Recent points accumulate in an in-memory “head” chunk,
+          kept uncompressed so very recent queries are instant. This is the hot window — the last couple of hours.</div></div>
+          <div class="flow-step"><span class="n">3</span><div><strong>Flush to an immutable, compressed chunk.</strong> When the head's time window closes, it's
+          compressed and written out as an <em>immutable</em> file (a block). Immutable means it's never modified in place — which is exactly what makes
+          aggressive compression safe and makes files cacheable and cheap to ship to object storage.</div></div>
+          <div class="flow-step"><span class="n">4</span><div><strong>An index points at chunks by time + tags.</strong> A small index records which chunk covers
+          which time range, and an inverted index maps tags → series. A range query touches only the chunks in its window.</div></div>
+          <div class="flow-step"><span class="n">🗑️</span><div><strong>Retention drops whole chunks.</strong> Expiring old data = deleting entire chunk files whose
+          window is past the retention period — an O(1) metadata operation, not a billion-row <code>DELETE</code>.</div></div>
+        </div>
+        <p>Notice how much this buys you at once. Writes are <strong>sequential appends</strong>, not random B-tree inserts. Compression is <strong>safe</strong>
+        because closed chunks never change. Range queries <strong>prune</strong> to just the relevant chunks. Deletion is <strong>free</strong>. Every one of
+        these is a direct consequence of partitioning by time and making old chunks immutable — the same “append-only log of immutable segments” pattern you saw
+        inside Cassandra's LSM-tree on Day&nbsp;52, specialised to time.</p>
+        <div class="rule-box">
+          Storage is <strong>partitioned by time window into chunks</strong>: new points hit a <code>WAL</code> then an in-memory <strong>head</strong>, which is
+          flushed to an <strong>immutable, compressed</strong> chunk. Writes are sequential, range queries prune to relevant chunks, and
+          <strong>retention = dropping whole chunks (O(1))</strong>. Immutability is what makes compression safe.
+        </div>
+      </section>
+
+      <section id="compress">
+        <h2>Compression: The Superpower</h2>
+        <p>This is the headline trick, and it's worth understanding concretely because it's a favourite interview question. Two independent schemes work on the
+        two halves of a point, and both exploit the <em>regularity</em> of time-series data. The canonical write-up is Facebook's <strong>Gorilla</strong> paper
+        (2015), whose scheme most modern TSDBs adopt.</p>
+        <h3>Timestamps → delta-of-delta</h3>
+        <p>Timestamps are a sorted, usually regular sequence: <code>10:00:00, 10:00:10, 10:00:20, …</code> A first <em>delta</em> turns these into the gaps
+        <code>+10s, +10s, +10s</code>. But those gaps are themselves identical, so a <em>second</em> delta — the <strong>delta-of-delta</strong> — turns them into
+        <code>0, 0, 0</code>. A run of zeros stores in a <em>single bit each</em>. Only when the interval actually changes (a scrape was late) do you spend a few
+        bits. A perfectly regular timestamp stream, the common case, nearly disappears.</p>
+        <h3>Values → XOR</h3>
+        <p>Consecutive floating-point values are usually close (72.0 then 72.1 then 72.0). XOR two similar IEEE-754 floats and the result is mostly
+        <strong>leading and trailing zero bits</strong>; you store only the handful of meaningful bits in the middle, plus a tiny header saying where they are.
+        A slow-drifting signal costs barely more than a bit per value; even a lively one costs a byte or two instead of the full eight.</p>
+        <p>Run the <strong>Compression Lab</strong> above: a regular, slow-moving CPU metric compresses ~10×, a rock-steady thermostat even more, and a jumpy,
+        irregular stock tick far less — the ratio is a direct read-out of how <em>regular and smooth</em> the signal is. This is why the same scheme that gives
+        monitoring near-magical storage efficiency gives erratic high-frequency data only modest gains.</p>
+
+        <div class="diagram-box">
+          <svg id="compress-diagram" width="880" height="380" viewBox="0 0 880 380"></svg>
+          <div class="diagram-caption">Delta-of-delta + XOR: a regular timestamp stream becomes a run of zeros (≈1 bit each) and slow-drifting values XOR down to a few bits, turning a 16-byte raw point into roughly 1–2 bytes. The ratio is a direct measure of how regular and smooth the signal is.</div>
+        </div>
+      </section>
+
+      <section id="rollup">
+        <h2>Downsampling &amp; Retention: Managing the Past</h2>
+        <p>Compression makes recent data cheap, but you keep <em>years</em> of history, and nobody needs 10-second resolution on data from eight months ago — the
+        dashboard that shows it is drawn in a few hundred pixels anyway. So a TSDB <strong>downsamples</strong>: it pre-aggregates old raw points into coarser
+        buckets. A common ladder is <em>raw 10s → 1-minute → 1-hour → 1-day</em>, each tier computing <strong>avg / min / max / count / sum</strong> per bucket
+        so you can still answer most questions. InfluxDB calls these <em>continuous queries</em>; TimescaleDB calls them <em>continuous aggregates</em>;
+        Prometheus leans on <em>recording rules</em> plus long-term stores like Thanos/Cortex.</p>
+        <p>The savings compound dramatically. Raw 10-second data is 8,640 points per series per day; rolled up to 1-minute it's 1,440; to 1-hour it's 24; to
+        1-day it's 1. Keeping a year at 1-hour resolution costs <strong>360×</strong> less than keeping it raw — and you lose only detail you'd never have
+        looked at. Pair that with <strong>tiered placement</strong>: hot recent chunks on fast SSD (or memory), warm minute-rollups on cheaper disk, cold
+        hour-rollups on object storage (Day&nbsp;49-style), and nothing past the retention horizon at all.</p>
+        <p><strong>Retention</strong> is the other half: a policy like “raw for 7 days, 1-minute for 90 days, 1-hour for 2 years, then gone.” Because data lives
+        in time-chunks, enforcing it is just <em>deleting the chunks whose window has fallen off the end</em> — the cheap drop we met above, not a scanning
+        <code>DELETE</code>. Drive the <strong>Retention &amp; Downsampling</strong> widget to feel the two forces together: as data ages it loses resolution step
+        by step, migrates to cheaper storage, and finally disappears.</p>
+        <div class="rule-box">
+          <strong>Downsampling</strong> pre-aggregates old raw points into coarser buckets (10s → 1m → 1h → 1d, keeping avg/min/max/count) so history stays cheap;
+          <strong>retention</strong> deletes data past a horizon by dropping whole chunks. Together with tiered placement (SSD → disk → object store) they let one
+          system hold both this minute at full detail and three years as hourly summaries.
+        </div>
+      </section>
+
+      <section id="cardinality">
+        <h2>Cardinality: The One Hazard That Defines the Field</h2>
+        <p>If you remember one operational fact about TSDBs for an interview, make it this. <strong>Cardinality</strong> is the number of <em>unique</em> series,
+        and it is the <strong>product</strong> of the distinct values of every tag — not the sum. A metric with <code>region</code> (5 values) × <code>service</code>
+        (40) × <code>host</code> (2,000) × <code>status_code</code> (15) is already <strong>6,000,000</strong> series. Each series needs its own entry in the
+        inverted index and its own in-memory head chunk, so cardinality — far more than the raw volume of points — is what governs a TSDB's memory footprint and
+        whether it stays up.</p>
+        <p>The lethal mistake is putting an <strong>unbounded or high-cardinality field into a tag</strong>: a <code>user_id</code>, a <code>request_id</code>, a
+        session token, an email, a full URL with query params, or a raw timestamp. Each new value creates a brand-new series that is written to a few times and
+        never again, and the index of series explodes — OOM-killing the database or grinding queries to a halt. This is the exact same “unbounded key” sin you saw
+        as Cassandra's unbounded partition (Day&nbsp;52) and MongoDB's monotonic shard key (Day&nbsp;53); here it just wears the name <em>cardinality</em>.</p>
+        <div class="pillar-grid">
+          <div class="pillar-card avail"><h4>✅ Good tags</h4><p>Low, <strong>bounded</strong> cardinality and useful for grouping: <code>region</code>,
+          <code>service</code>, <code>status_code</code>, <code>environment</code>, <code>instance</code> (bounded by your fleet). You can enumerate the values.</p></div>
+          <div class="pillar-card integ"><h4>☠️ Forbidden tags</h4><p><strong>Unbounded</strong> identifiers: <code>user_id</code>, <code>request_id</code>,
+          <code>email</code>, <code>trace_id</code>, full URLs, timestamps. These belong in <em>logs</em> or a <em>tracing</em> system (Days&nbsp;37–38), not as
+          metric labels.</p></div>
+        </div>
+        <p>The rule of thumb: a tag's values should be a small, <em>enumerable</em> set that you'd actually want to <code>GROUP BY</code>. If a field can take
+        effectively unlimited distinct values, it is not a tag — it's a field value, or it belongs in a different kind of system entirely. Run the
+        <strong>Cardinality Explorer</strong> and flip the <code>user_id</code> toggle to watch a few thousand series become hundreds of millions in one click.</p>
+        <div class="rule-box">
+          <strong>Cardinality = the number of unique series = the <em>product</em> of all tag value counts.</strong> It governs index and memory size far more than
+          point volume does. Tags must be <strong>low, bounded cardinality</strong>; never put an unbounded identifier (user id, request id, raw timestamp) in a
+          tag — that is the classic way to kill a TSDB.
+        </div>
+
+        <div class="diagram-box">
+          <svg id="arch-diagram" width="880" height="470" viewBox="0 0 880 470"></svg>
+          <div class="diagram-caption">The TSDB write/query path: points land in a WAL and an in-memory head, flush to immutable compressed chunks pruned by time, and are found through an inverted index on tags. Downsampling rolls old chunks coarser and retention drops expired ones. The inverted index is where cardinality bites — its size is the product of all tag value counts.</div>
+        </div>
+      </section>
+
+      <section id="landscape">
+        <h2>The Landscape</h2>
+        <p>You don't need to memorise products, but knowing the shape of the field helps you choose — and sound credible in an interview.</p>
+        <table class="algo-table">
+          <tr><th>System</th><th>Shape</th><th>Best for</th></tr>
+          <tr><td><strong>Prometheus</strong></td><td><strong>Pull</strong>-based metrics; its own storage + PromQL; single-node core</td><td>Infrastructure &amp;
+          service monitoring (the de-facto standard, especially with Kubernetes). Long-term/HA via Thanos, Cortex, Mimir.</td></tr>
+          <tr><td><strong>InfluxDB</strong></td><td><strong>Push</strong>-based; own storage engine + query language (Flux/InfluxQL)</td><td>IoT, sensors,
+          application metrics where you push events in.</td></tr>
+          <tr><td><strong>TimescaleDB</strong></td><td>A <strong>Postgres extension</strong> — hypertables, continuous aggregates; full SQL + joins</td><td>Teams
+          who want time-series power <em>and</em> relational joins / existing SQL tooling.</td></tr>
+          <tr><td><strong>VictoriaMetrics</strong></td><td>Prometheus-compatible, high compression, built for scale/cardinality</td><td>Large metric volumes and
+          higher cardinality than vanilla Prometheus handles.</td></tr>
+          <tr><td><strong>Graphite / OpenTSDB</strong></td><td>Older metric stores (OpenTSDB on HBase)</td><td>Legacy and large historical deployments.</td></tr>
+          <tr><td><strong>Amazon Timestream / managed</strong></td><td>Serverless, cloud-managed tiering</td><td>Teams who'd rather not operate the storage tiers
+          themselves.</td></tr>
+        </table>
+        <p>The one distinction worth internalising is <strong>pull vs. push</strong>. <em>Prometheus pulls</em>: it scrapes an HTTP <code>/metrics</code> endpoint
+        each target exposes, which makes service discovery, health detection (a target that can't be scraped is visibly down) and “no client config” easy — a
+        natural fit for dynamic Kubernetes fleets. <em>InfluxDB-style systems push</em>: clients send points in, which suits short-lived jobs, IoT devices behind
+        NAT, and event data that can't wait to be scraped. Neither is universally right — it's a tradeoff about who initiates and who holds the target list.</p>
+      </section>
+
+      <section id="tradeoffs">
+        <h2>The Hard Parts</h2>
+        <div class="pillar-grid">
+          <div class="pillar-card integ"><h4>🏷️ Cardinality is a cliff, not a slope</h4><p>Everything is fine until one bad label multiplies your series into the
+          millions and the database OOMs. There's rarely a gentle warning — you need cardinality limits, alerts, and review of every new label <em>before</em> it
+          ships.</p></div>
+          <div class="pillar-card amber"><h4>🔁 It's bad at what it gave up</h4><p>Frequent updates/deletes of individual points, deeply relational joins, and
+          non-time queries (“find all series where the value once hit 100”) are awkward or impossible. If your access isn't time-ranged, a TSDB is the wrong
+          tool.</p></div>
+          <div class="pillar-card conf"><h4>📉 Downsampling is lossy — on purpose</h4><p>Once you've rolled 10-second data into hourly averages you <em>cannot</em>
+          get the fine detail back. You must decide retention tiers up front, and a short spike that mattered can be averaged into invisibility at coarse
+          resolution.</p></div>
+          <div class="pillar-card avail"><h4>🧭 Pull vs push shapes your whole topology</h4><p>Choosing Prometheus (pull) vs an InfluxDB-style push system isn't a
+          detail — it dictates service discovery, how you monitor ephemeral jobs, and how data gets through firewalls/NAT. Pick for your environment, not by
+          popularity.</p></div>
+        </div>
+        <p>So the honest verdict an interviewer wants: a TSDB is the <strong>right default for metrics, monitoring, IoT telemetry and tick data</strong> — anything
+        that is an append-only stream of timestamped numbers you query by range and want to keep cheaply for a long time. It is the <strong>wrong tool</strong> the
+        moment your data needs frequent in-place updates, rich relational joins, non-temporal lookups, or has unbounded-cardinality identifiers you can't help but
+        slice by (those belong in logs/tracing, Days&nbsp;36–38, or a relational/columnar store). The TSDB is this course's cleanest illustration that
+        <em>specialisation is a trade</em>: it is spectacular on its workload and genuinely bad off it.</p>
+      </section>
+
+      <section id="palace">
+        <h2>Memory Palace</h2>
+        <p>Leave Day&nbsp;53's <strong>records hall with one Head Clerk</strong> and step into the hospital's <strong>vitals ward</strong>. Along the wall, a
+        monitor for each patient draws an endless line — a <strong>timestamp and a value</strong>, forever, newest at the right edge, never edited (that's
+        <em>append-only, time-ordered</em>). You find the one line you want by its <strong>labels</strong> — ward, bed, shift (the <em>tags</em>). Watch the nurse
+        save ink: the readings barely change and come on a steady beat, so she writes only the <strong>difference</strong>, and “same gap as last time” in almost
+        no ink at all (<em>delta-of-delta timestamps + XOR values</em>, ~10× smaller). The last few hours stay bright and detailed on the screen (the in-memory
+        <em>head</em>); older traces roll onto a long paper chart where the second-by-second wiggle is <strong>summarised to one dot a minute, then one an
+        hour</strong> (<em>downsampling</em> — you keep the shape, lose the detail, and it can't be undone). Charts past a year are <strong>shredded whole</strong>,
+        the entire roll at once, never snipped line by line (<em>retention = drop the chunk, O(1)</em>). And remember the technician's catastrophe: he added each
+        patient's exact arrival instant as a label, so every admission became a brand-new, never-repeating monitor, and the <strong>directory of monitors</strong>
+        swelled into the millions until the ward couldn't look anything up (<em>cardinality explosion — the product of all label counts</em>). A wall of
+        append-only lines found by tags, compressed by writing only the differences, summarised and shredded as they age, and one deadly rule — <em>never label by
+        something unbounded</em>. That ward is a time series database.</p>
+        <p>Signpost ahead — <strong>Day&nbsp;55: Elasticsearch Deep Dive</strong>: we stay in the family of purpose-built stores, but swap “find data by time” for
+        “find data by <em>what it says</em>.” Elasticsearch turns the inverted index we met in passing today into the whole point — a search engine that scores and
+        ranks full-text matches across huge document sets.</p>
+      </section>
+
+      <section id="graph">
+        <h2>Connection Graph</h2>
+        <div class="graph-row">
+          <span class="graph-node dim">MongoDB Deep Dive (Day 53)</span><span class="graph-arrow">→</span>
+          <span class="graph-node">Time Series Databases (today)</span><span class="graph-arrow">→</span>
+          <span class="graph-node dim">Elasticsearch (Day 55)</span>
+        </div>
+        <div class="graph-row" style="margin-top:.5rem;">
+          <span class="graph-node">Today builds on…</span><span class="graph-arrow">→</span>
+          <span class="graph-node dim">SQL vs NoSQL (Day 8)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Indexing / B-trees (Day 11)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Partitioning &amp; Sharding (Day 13)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Object Storage (Day 49)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Logging &amp; Tracing (Days 36–38)</span><span class="graph-arrow">·</span>
+          <span class="graph-node dim">Cassandra / LSM-trees (Day 52)</span>
+        </div>
+        <p>Today sharpens a theme the whole week has been circling: <strong>match the store to the shape of the data</strong>. A TSDB's time-chunks are the
+        <strong>partitioning</strong> idea (Day&nbsp;13) applied to time; its immutable compressed chunks are the <strong>LSM/append-only-segment</strong> pattern
+        you saw inside Cassandra (Day&nbsp;52) specialised to a timestamp; its differential compression is why avoiding a live <strong>B-tree</strong>
+        (Day&nbsp;11) matters so much under a write firehose. Its cold-tier placement reuses <strong>object storage</strong> (Day&nbsp;49). And its cardinality trap
+        is the same <strong>unbounded-key</strong> sin you now recognise from Cassandra's partitions and MongoDB's shard key — one idea, three names. Crucially, the
+        unbounded identifiers a TSDB <em>forbids</em> as tags are exactly what <strong>logging and tracing</strong> (Days&nbsp;36–38) exist to hold, which is why
+        real observability pairs a TSDB with a log store. Next, <strong>Day&nbsp;55</strong> turns the inverted index from a supporting actor into the whole show.</p>
+      </section>
+
+      <section id="mistakes">
+        <h2>Common Mistakes &amp; Misconceptions</h2>
+        <table class="algo-table">
+          <tr><th>The misconception</th><th>The reality</th></tr>
+          <tr><td>"It's just a database with a timestamp column."</td><td>The timestamp assumption changes <strong>everything</strong>: immutable time-chunks,
+          differential compression, downsampling, chunk-drop retention, tag indexing. It's a different engine, not a schema choice.</td></tr>
+          <tr><td>"More data points = more memory pressure."</td><td>Raw point <em>volume</em> compresses away cheaply. What governs memory is
+          <strong>cardinality</strong> — the number of unique series — which is the product of your tag value counts.</td></tr>
+          <tr><td>"I'll add <code>user_id</code> as a tag to slice by user."</td><td>That's the classic <strong>cardinality bomb</strong>. Unbounded identifiers
+          belong in logs/tracing, not metric labels — they create millions of one-off series and OOM the database.</td></tr>
+          <tr><td>"Downsampled data is the same, just smaller."</td><td>Downsampling is <strong>lossy</strong>: once 10s data is hourly averages you can't recover
+          the detail, and short spikes can vanish. Choose retention tiers deliberately.</td></tr>
+          <tr><td>"Deleting old data is as slow as in any database."</td><td>In a TSDB, retention <strong>drops whole chunks</strong> (O(1) metadata), not
+          row-by-row <code>DELETE</code>s. That's a core design win, not an afterthought.</td></tr>
+          <tr><td>"A TSDB is a great general database for my app."</td><td>It's <strong>bad</strong> at updates, joins and non-time queries — the generality it
+          traded away. Use it for time-series workloads and a relational/document store for the rest.</td></tr>
+          <tr><td>"Prometheus and InfluxDB are interchangeable."</td><td>Prometheus <strong>pulls</strong> (scrapes targets); InfluxDB-style systems
+          <strong>push</strong>. That choice shapes service discovery, ephemeral-job monitoring, and firewall/NAT traversal.</td></tr>
+          <tr><td>"Compression ratio is a fixed property of the TSDB."</td><td>It's a property of your <strong>data's regularity</strong>: a steady, regular signal
+          compresses ~10×+, an erratic irregular one far less. The engine only exploits regularity that's there.</td></tr>
+        </table>
+      </section>
+
+      <section id="recall">
+        <h2>Active Recall</h2>
+        <div class="recall-box">
+          <div class="recall-q recall-toggle">❓ (1) What one assumption defines a TSDB, and name the four design choices that fall out of it. (2) Explain how
+          delta-of-delta + XOR compress a regular signal ~10×, and why an irregular one compresses far less. (3) Define cardinality, give its formula, and explain
+          precisely why adding <code>user_id</code> as a tag can kill the database. (click to reveal)</div>
+          <div class="recall-answer"><strong>(1)</strong> The defining assumption: data is <strong>append-mostly, written in time order, and queried by time
+          range</strong> (a stream of timestamped values). Four payoffs: <strong>(a)</strong> time-partitioned <em>immutable, compressed chunks</em> (sequential
+          writes, no live B-tree); <strong>(b)</strong> differential <em>compression</em> (delta-of-delta + XOR) exploiting regularity; <strong>(c)</strong>
+          <em>downsampling</em> + chunk-drop <em>retention</em> to keep history cheap and expire it in O(1); <strong>(d)</strong> an <em>inverted index on tags</em>
+          for range-plus-tag queries with built-in aggregation.
+          <br><br><strong>(2)</strong> Timestamps arrive regularly (<code>+10s, +10s, …</code>), so the <em>delta-of-delta</em> is <code>0, 0, 0</code> — a run of
+          zeros that stores in ~1 bit each. Consecutive values barely change, so XOR-ing adjacent floats yields mostly leading/trailing zero bits and you store only
+          the few meaningful middle bits (~1–2 bytes). Together a 16-byte point drops to ~1.5 bytes (~10×). An <em>irregular, jumpy</em> signal has non-zero
+          delta-of-deltas and large XOR differences, so both schemes have little to remove — the ratio is really a measure of the signal's regularity and
+          smoothness.
+          <br><br><strong>(3)</strong> <strong>Cardinality</strong> = the number of <em>unique series</em> = the <strong>product</strong> of every tag's distinct
+          value count. Each series costs an inverted-index entry and an in-memory head chunk, so memory scales with cardinality, not point volume. Adding
+          <code>user_id</code> (unbounded — millions of values) multiplies the product by millions, creating millions of series written to once and never again; the
+          index and head memory explode and the database OOMs or stalls. Unbounded identifiers belong in logs/tracing, never in a metric tag.</div>
+        </div>
+      </section>
+
+      <section id="realworld">
+        <h2>Real-World Engineering</h2>
+        <div class="realworld-grid">
+          <div class="realworld-card"><div class="rw-company">📊 Prometheus + Kubernetes</div><p>The near-universal monitoring stack for cloud-native infra:
+          Prometheus scrapes each pod's <code>/metrics</code> endpoint, Grafana draws the dashboards, and long-term storage (Thanos/Mimir/Cortex) ships old blocks
+          to object storage. Cardinality limits are a first-class operational concern.</p></div>
+          <div class="realworld-card"><div class="rw-company">📈 Facebook / Meta — Gorilla</div><p>The 2015 Gorilla paper introduced the delta-of-delta + XOR scheme
+          to fit a huge in-memory TSDB for monitoring; it achieved ~12× compression and is the intellectual ancestor of most modern TSDB storage engines.</p></div>
+          <div class="realworld-card"><div class="rw-company">🏭 IoT &amp; industrial sensors</div><p>Factories, energy grids and connected devices push billions
+          of sensor readings into InfluxDB/TimescaleDB. Regular, slow-moving sensor data compresses superbly, and downsampling keeps years of history queryable for
+          trend analysis.</p></div>
+          <div class="realworld-card"><div class="rw-company">💹 Financial market data</div><p>Tick data — every trade and quote — is time-series at extreme volume.
+          Here data is often lossless and higher-cardinality (per instrument), pushing teams toward specialised or columnar stores and careful tag design to avoid
+          cardinality blow-ups.</p></div>
+        </div>
+      </section>
+
+      <section id="flashcards">
+        <h2>Flashcards (Spaced Repetition)</h2>
+        <div class="flashcard">
+          <div class="fc-q">Q: In one sentence, what is a time series database and what assumption makes it special?</div>
+          <div class="fc-a">A: A store specialised for <strong>(timestamp, value)</strong> data that is <strong>append-mostly, time-ordered, and queried by range</strong>.
+          That one assumption lets it use immutable time-chunks, differential compression, downsampling, chunk-drop retention, and a tag index — winning big on its
+          workload and losing badly off it.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: How do delta-of-delta and XOR compression work?</div>
+          <div class="fc-a">A: <strong>Delta-of-delta</strong> on timestamps: regular intervals make the gap-between-gaps <code>0</code>, storable in ~1 bit.
+          <strong>XOR</strong> on values: adjacent floats are similar, so XOR gives mostly zero bits and you keep only the few meaningful ones. A 16-byte point
+          drops to ~1–2 bytes (~10×) — the more regular and smooth the signal, the bigger the win.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: What is cardinality and why is it dangerous?</div>
+          <div class="fc-a">A: The number of <strong>unique series</strong> = the <strong>product</strong> of all tag value counts. It governs index + memory size.
+          Putting an <strong>unbounded</strong> field (user_id, request_id, raw timestamp) in a tag multiplies the product by millions, creating a series explosion
+          that OOMs the database — the TSDB version of the unbounded-key sin.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: How does a TSDB manage old data cheaply?</div>
+          <div class="fc-a">A: <strong>Downsampling</strong> pre-aggregates old raw points into coarser buckets (10s → 1m → 1h → 1d, keeping avg/min/max/count), and
+          <strong>retention</strong> deletes by dropping whole time-chunks (O(1)), not row-by-row. With tiered placement (SSD → disk → object store) one system holds
+          both this minute at full detail and years as hourly summaries.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+        <div class="flashcard">
+          <div class="fc-q">Q: Why did a plain relational table fail for high-rate metrics, and what's pull vs push?</div>
+          <div class="fc-a">A: A live <strong>B-tree</strong> makes every insert random I/O and bloats to the data's size; row-by-row deletes of old data are ruinous.
+          A TSDB appends into immutable compressed chunks and drops chunks to expire. <strong>Pull</strong> (Prometheus scrapes targets' <code>/metrics</code>) suits
+          dynamic fleets and health detection; <strong>push</strong> (InfluxDB-style) suits IoT, ephemeral jobs, and NAT'd clients.</div>
+          <button class="btn btn-outline btn-sm flashcard-save-btn">Save to my deck</button>
+        </div>
+      </section>
+
+      <section id="practice">
+        <h2>Memory Test — Answer Without Looking Up</h2>
+        <ul class="memtest-list">
+          <li>Define a time-series <em>point</em> and a <em>series</em>, and list the five properties of the workload a TSDB assumes.</li>
+          <li>Walk the write path: WAL → head → immutable chunk. Why does immutability make compression safe and deletion cheap?</li>
+          <li>Explain delta-of-delta and XOR, and why a regular CPU metric compresses ~10× while an erratic stock tick compresses far less.</li>
+          <li>Contrast downsampling and retention, give a typical tier ladder, and explain why downsampling is lossy and irreversible.</li>
+          <li>Define cardinality, give its formula, and name three fields you must never use as tags and why.</li>
+          <li>Why does a relational table with a timestamp column fall over under a metrics firehose? Name three specific failures.</li>
+          <li>Explain pull vs push and give one environment that favours each.</li>
+          <li>State when a TSDB is the right tool and when it is the wrong one, with a one-line justification each.</li>
+        </ul>
+      </section>
+
+      <section id="takeaway">
+        <div class="takeaway-box">
+          If you remember one thing: <strong>a time series database assumes your data only flows forward in time — and every trick is a payoff of that one
+          assumption.</strong> A <strong>series</strong> (metric + tags) is an append-only stream of <strong>(timestamp, value)</strong> points, so the TSDB stores
+          it in <strong>time-partitioned immutable chunks</strong> (sequential writes, no live B-tree), <strong>compresses</strong> the regularity away with
+          delta-of-delta timestamps and XOR floats (~10×), <strong>downsamples</strong> old data into coarser resolution and <strong>expires</strong> it by dropping
+          whole chunks in O(1), and finds series through an <strong>inverted index on tags</strong>. The field's signature hazard is <strong>cardinality</strong> —
+          unique series are the <em>product</em> of tag value counts, so one unbounded tag (a user id, a request id, a raw timestamp) explodes the index and kills
+          the database. It is spectacular for metrics, IoT and tick data, and genuinely bad for updates, joins and non-time queries — the purest lesson this course
+          has in matching the store to the shape of the data. Next, <strong>Day 55 — Elasticsearch Deep Dive</strong>: from finding data by <em>time</em> to finding
+          it by <em>what it says</em>.
+        </div>
+      </section>
+
+      <div class="page-nav">
+        <a href="day-53.html">← Day 53: MongoDB Deep Dive</a>
+        <a href="day-55.html" class="coming-soon-link">Day 55: Elasticsearch Deep Dive →</a>
+      </div>
+
+    </main>
+  </div>
+</div>
+
+<footer class="footer">
+  <div class="container footer-inner">
+    <span>System Design Mastery &copy; 2026</span>
+    <span>Day 54 of 90 — Time Series Databases</span>
+    <a href="../index.html">← Back to Course</a>
+  </div>
+</footer>
+
+<!-- Roughjs for Excalidraw-style diagrams -->
+<script src="https://unpkg.com/roughjs@4.6.6/bundled/rough.js"></script>
+<script src="../assets/progress.js"></script>
+<script src="../assets/lesson-interactive.js"></script>
+<script>
+(function(){
+  "use strict";
+  function $(id){ return document.getElementById(id); }
+  function fmt(n){
+    if (n >= 1e9) return (n/1e9).toFixed(n>=1e10?0:1) + 'B';
+    if (n >= 1e6) return (n/1e6).toFixed(n>=1e7?0:1) + 'M';
+    if (n >= 1e3) return (n/1e3).toFixed(n>=1e4?0:1) + 'K';
+    return String(n);
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  mode toggle
+  // ══════════════════════════════════════════════════════════════════════
+  Array.prototype.forEach.call(document.querySelectorAll('#mode-toggle button'), function(btn){
+    btn.addEventListener('click', function(){
+      var mode = btn.getAttribute('data-mode');
+      Array.prototype.forEach.call(document.querySelectorAll('#mode-toggle button'), function(b){
+        b.classList.toggle('active', b === btn);
+      });
+      $('panel-compress').classList.toggle('active', mode === 'compress');
+      $('panel-retention').classList.toggle('active', mode === 'retention');
+      $('panel-cardinality').classList.toggle('active', mode === 'cardinality');
+    });
+  });
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  WIDGET 1 — COMPRESSION LAB
+  // ══════════════════════════════════════════════════════════════════════
+  // tsBytes/valBytes are representative compressed sizes per point.
+  var SIGNALS = [
+    { id:'cpu',  name:'🖥 Server CPU %',   interval:'regular 10s', motion:'slow drift (40–60%)',
+      tsBytes:0.125, valBytes:1.4, tsNote:'regular 10s → Δ-of-Δ = 0 → ~1 bit', valNote:'slow drift → XOR mostly zeros → ~1.4 B' },
+    { id:'temp', name:'🌡 Room thermostat', interval:'regular 60s', motion:'near-constant (21.0–21.4°C)',
+      tsBytes:0.125, valBytes:0.6, tsNote:'regular 60s → Δ-of-Δ = 0 → ~1 bit', valNote:'barely changes → XOR ≈ 0 → ~0.6 B' },
+    { id:'lat',  name:'⚡ Request latency', interval:'regular 10s', motion:'noisy (20–400 ms spikes)',
+      tsBytes:0.125, valBytes:3.0, tsNote:'regular 10s → Δ-of-Δ = 0 → ~1 bit', valNote:'noisy → bigger XOR diffs → ~3 B' },
+    { id:'tick', name:'💹 Stock tick',      interval:'irregular (bursty)', motion:'jumpy, unpredictable',
+      tsBytes:1.6, valBytes:4.4, tsNote:'irregular → Δ-of-Δ ≠ 0 → ~1.6 B', valNote:'jumpy → little XOR overlap → ~4.4 B' }
+  ];
+  var RAW = 16; // bytes per raw point
+  var cSig = SIGNALS[0];
+
+  function buildSignalPills(){
+    var wrap = $('c-scenarios');
+    SIGNALS.forEach(function(s, i){
+      var b = document.createElement('button');
+      b.className = 'scenario-pill' + (i === 0 ? ' active' : '');
+      b.setAttribute('data-sid', s.id);
+      b.textContent = s.name;
+      b.addEventListener('click', function(){
+        cSig = s;
+        Array.prototype.forEach.call(document.querySelectorAll('#c-scenarios .scenario-pill'), function(x){
+          x.classList.toggle('active', x.getAttribute('data-sid') === s.id);
+        });
+        renderCompress();
+      });
+      wrap.appendChild(b);
+    });
+  }
+
+  function renderCompress(){
+    var s = cSig;
+    var cmp = s.tsBytes + s.valBytes;
+    var ratio = RAW / cmp;
+    $('c-facts').innerHTML =
+      '<span style="border:1px solid var(--border);border-radius:14px;padding:.18rem .6rem;color:#94a3b8;background:#0b1120;">interval: <b style="color:#cbd5e1;">' + s.interval + '</b></span>' +
+      '<span style="border:1px solid var(--border);border-radius:14px;padding:.18rem .6rem;color:#94a3b8;background:#0b1120;">value motion: <b style="color:#cbd5e1;">' + s.motion + '</b></span>';
+    // bars (raw is reference 100%)
+    $('c-raw-lbl').textContent = RAW.toFixed(1) + ' B';
+    $('c-cmp-lbl').textContent = cmp.toFixed(2) + ' B';
+    $('c-raw-bar').style.width = '100%'; $('c-raw-bar').textContent = RAW.toFixed(0) + ' B';
+    var w = Math.max(6, (cmp / RAW) * 100);
+    $('c-cmp-bar').style.width = w + '%'; $('c-cmp-bar').textContent = cmp.toFixed(1) + ' B';
+    $('c-ts-note').textContent = s.tsNote;
+    $('c-val-note').textContent = s.valNote;
+    $('c-ratio').textContent = ratio.toFixed(1) + '×';
+    $('c-raw-tot').textContent = (RAW * 1e6 / 1e6).toFixed(0) + ' MB';
+    $('c-cmp-tot').textContent = (cmp * 1e6 / 1e6).toFixed(1) + ' MB';
+    var st = $('c-status');
+    if (ratio >= 8){ st.className = 'q-status ok';
+      st.innerHTML = '🟢 <strong>' + ratio.toFixed(1) + '× smaller.</strong> A regular, smooth signal is a TSDB\'s dream: the timestamps vanish to ~1 bit and the values XOR down to almost nothing. 1M points: ' + (RAW).toFixed(0) + ' MB → ' + cmp.toFixed(1) + ' MB.'; }
+    else if (ratio >= 4){ st.className = 'q-status warn';
+      st.innerHTML = '🟡 <strong>' + ratio.toFixed(1) + '× smaller.</strong> Still a solid win, but the noisier values leave more XOR bits to store. Compression tracks how smooth the signal is.'; }
+    else { st.className = 'q-status bad';
+      st.innerHTML = '🔴 <strong>Only ' + ratio.toFixed(1) + '× smaller.</strong> Irregular timing kills delta-of-delta and jumpy values defeat XOR. The engine can only remove regularity that\'s actually there.'; }
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  WIDGET 2 — RETENTION & DOWNSAMPLING
+  // ══════════════════════════════════════════════════════════════════════
+  function renderRetention(){
+    var age = +$('ret-range').value; // days
+    // pin position across a 0..500 scale mapped to the 2+4+8+3 = 17 flex track
+    var pct;
+    if (age <= 2) pct = (age/2) * (2/17) * 100;
+    else if (age <= 30) pct = (2/17 + ((age-2)/28) * (4/17)) * 100;
+    else if (age <= 365) pct = (6/17 + ((age-30)/335) * (8/17)) * 100;
+    else pct = (14/17 + ((age-365)/135) * (3/17)) * 100;
+    $('ret-pin').style.left = Math.min(99, pct) + '%';
+
+    var res, loc, pts, locClass, resClass, status, statusClass;
+    if (age <= 2){
+      res = 'raw 10-second'; loc = 'memory + SSD (hot)'; pts = 8640; locClass='sv bad'; resClass='sv good';
+      statusClass='q-status ok'; status='🔥 <strong>Hot:</strong> full 10s detail, in the in-memory head and newest chunks. Expensive per point, but you query this most.';
+    } else if (age <= 30){
+      res = '1-minute rollup'; loc = 'SSD / disk (warm)'; pts = 1440; locClass='sv violet'; resClass='sv warn';
+      statusClass='q-status info'; status='🌤 <strong>Warm:</strong> downsampled to 1-minute averages — 6× fewer points than raw, the fine wiggles gone but the shape intact.';
+    } else if (age <= 365){
+      res = '1-hour rollup'; loc = 'object storage (cold)'; pts = 24; locClass='sv blue'; resClass='sv warn';
+      statusClass='q-status warn'; status='❄️ <strong>Cold:</strong> 1-hour averages on cheap object storage — 360× fewer points than raw. Great for long-term trend dashboards.';
+    } else {
+      res = '— gone —'; loc = 'deleted (chunk dropped)'; pts = 0; locClass='sv'; resClass='sv bad';
+      statusClass='q-status bad'; status='🗑️ <strong>Expired:</strong> past the retention horizon. The whole chunk file was dropped in O(1) — no row-by-row DELETE. The data is unrecoverable.';
+    }
+    $('ret-age').textContent = age === 1 ? '1 day' : age + ' days';
+    var re = $('ret-res'); re.textContent = res; re.className = resClass;
+    var le = $('ret-loc'); le.textContent = loc; le.className = locClass;
+    $('ret-pts').textContent = pts.toLocaleString();
+    var st = $('ret-status'); st.className = statusClass; st.innerHTML = status;
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  WIDGET 3 — CARDINALITY EXPLORER
+  // ══════════════════════════════════════════════════════════════════════
+  var CARD_TAGS = [
+    { id:'region',  name:'region',      min:1, max:20,   val:5 },
+    { id:'service', name:'service',     min:1, max:200,  val:40 },
+    { id:'host',    name:'host',        min:1, max:5000, val:200 },
+    { id:'status',  name:'status_code', min:1, max:60,   val:15 }
+  ];
+  var MEM_PER_SERIES = 3072; // ~3 KB per live series (index entry + head chunk)
+  var userIdOn = false;
+
+  function buildCardTags(){
+    var wrap = $('card-tags');
+    CARD_TAGS.forEach(function(t){
+      var row = document.createElement('div');
+      row.className = 'card-tag';
+      row.innerHTML =
+        '<span class="ct-name">' + t.name + '</span>' +
+        '<input type="range" id="ct-' + t.id + '" min="' + t.min + '" max="' + t.max + '" value="' + t.val + '" style="flex:1;min-width:140px;accent-color:#8b5cf6;" />' +
+        '<span class="ct-val" id="ctv-' + t.id + '">' + t.val + '</span>';
+      wrap.appendChild(row);
+      row.querySelector('input').addEventListener('input', function(e){
+        t.val = +e.target.value;
+        $('ctv-' + t.id).textContent = t.val;
+        renderCardinality();
+      });
+    });
+  }
+
+  $('card-userid').addEventListener('click', function(){
+    userIdOn = !userIdOn;
+    this.classList.toggle('on', userIdOn);
+    this.textContent = userIdOn ? '☠️ user_id ADDED (× 100,000) — remove it' : '☠️ add user_id as a tag (× 100,000)';
+    renderCardinality();
+  });
+
+  function renderCardinality(){
+    var series = 1;
+    CARD_TAGS.forEach(function(t){ series *= Math.max(1, t.val); });
+    if (userIdOn) series *= 100000;
+    var mem = series * MEM_PER_SERIES;
+
+    var se = $('card-series'); se.textContent = fmt(series);
+    var me = $('card-mem'); me.textContent = mem >= 1e9 ? (mem/1e9).toFixed(1) + ' GB' : mem >= 1e6 ? (mem/1e6).toFixed(0) + ' MB' : (mem/1e3).toFixed(0) + ' KB';
+
+    var st = $('card-status');
+    if (series <= 100000 && !userIdOn){
+      se.className = 'sv good big-num'; me.className = 'sv good';
+      st.className = 'q-status ok';
+      st.innerHTML = '🟢 <strong>' + fmt(series) + ' series — healthy.</strong> These are bounded, enumerable tags. Memory scales with the <em>product</em> of their value counts, and it\'s comfortably in range.';
+    } else if (series <= 2000000 && !userIdOn){
+      se.className = 'sv warn big-num'; me.className = 'sv warn';
+      st.className = 'q-status warn';
+      st.innerHTML = '🟡 <strong>' + fmt(series) + ' series — getting heavy.</strong> Notice it\'s the <em>product</em>, not the sum: pushing <code>host</code> up multiplies every other tag. Watch this number on every new label.';
+    } else {
+      se.className = 'sv bad big-num'; me.className = 'sv bad';
+      st.className = 'q-status bad';
+      st.innerHTML = '🔴 <strong>' + fmt(series) + ' series — explosion.</strong> ' + (userIdOn ? 'Adding <code>user_id</code> (unbounded) multiplied the series count into the millions — every user creates a one-off series. This is the classic OOM. <strong>user_id belongs in logs/tracing, never a tag.</strong>' : 'A high-cardinality tag has blown the index up. Keep tags low and bounded.');
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  roughjs (Excalidraw-style) diagrams
+  // ══════════════════════════════════════════════════════════════════════
+  var NS = 'http://www.w3.org/2000/svg';
+  function makeTxt(svg, x, y, text, color, size, weight, mono, anchor){
+    var t = document.createElementNS(NS, 'text');
+    t.setAttribute('x', x); t.setAttribute('y', y);
+    t.setAttribute('text-anchor', anchor || 'middle');
+    t.setAttribute('fill', color);
+    t.setAttribute('font-size', size);
+    if (weight) t.setAttribute('font-weight', weight);
+    t.setAttribute('font-family', mono ? "'JetBrains Mono',monospace" : "'Inter',system-ui,sans-serif");
+    t.textContent = text;
+    svg.appendChild(t);
+    return t;
+  }
+  function arrow(svg, rs, x1, y1, x2, y2, col, dash){
+    var ang = Math.atan2(y2 - y1, x2 - x1);
+    var opt = { stroke:col, strokeWidth:1.6, roughness:0.9 };
+    if (dash) opt.strokeLineDash = [5,5];
+    svg.appendChild(rs.line(x1, y1, x2, y2, opt));
+    svg.appendChild(rs.line(x2, y2, x2 - 10*Math.cos(ang - 0.4), y2 - 10*Math.sin(ang - 0.4), { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+    svg.appendChild(rs.line(x2, y2, x2 - 10*Math.cos(ang + 0.4), y2 - 10*Math.sin(ang + 0.4), { stroke:col, strokeWidth:1.6, roughness:0.9 }));
+  }
+
+  // ── DIAGRAM 1: the vitals ward ────────────────────────────────────────
+  function drawAnchorDiagram(){
+    var svg = $('anchor-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+
+    makeTxt(svg, 440, 24, 'THE VITALS WARD — APPEND-ONLY LINES, COMPRESSED, SUMMARISED, THEN SHREDDED', '#e2e8f0', 14, 800);
+    makeTxt(svg, 440, 44, 'each monitor = a series (metric + tags) drawing (timestamp, value) forever, newest at the right edge', '#94a3b8', 10, 600);
+
+    // monitors drawing lines (recent / full detail)
+    svg.appendChild(rs.rectangle(30, 70, 250, 130, { stroke:'#fca5a5', strokeWidth:2, roughness:1, fill:'#fb718510', fillStyle:'solid' }));
+    makeTxt(svg, 155, 92, '💓 RECENT — full detail (hot)', '#fca5a5', 11, 800);
+    makeTxt(svg, 155, 108, 'in-memory head + newest chunks', '#94a3b8', 8.4, 600);
+    // squiggle line
+    var pts = '';
+    for (var i=0;i<=20;i++){ var x=45+i*11; var y=160+Math.sin(i*0.9)*14 - (i>14?8:0); pts += (i?' ':'')+x+','+y; }
+    var poly = document.createElementNS(NS,'polyline'); poly.setAttribute('points', pts);
+    poly.setAttribute('fill','none'); poly.setAttribute('stroke','#fca5a5'); poly.setAttribute('stroke-width','2'); svg.appendChild(poly);
+    makeTxt(svg, 155, 190, '72, 72, 73, 72 bpm … append-only', '#fca5a5', 8, 700, true);
+
+    // compression
+    svg.appendChild(rs.rectangle(315, 70, 230, 60, { stroke:'#86efac', strokeWidth:1.9, roughness:1, fill:'#22c55e0c', fillStyle:'solid' }));
+    makeTxt(svg, 430, 90, '🗜️ WRITE ONLY THE DIFFERENCE', '#86efac', 9.6, 800);
+    makeTxt(svg, 430, 106, 'regular beat + tiny change', '#94a3b8', 8.2, 600);
+    makeTxt(svg, 430, 121, 'Δ-of-Δ ts + XOR value → ~10× smaller', '#86efac', 8.2, 700);
+    arrow(svg, rs, 280, 110, 313, 100, '#86efac');
+
+    // downsample
+    svg.appendChild(rs.rectangle(315, 150, 230, 60, { stroke:'#fcd34d', strokeWidth:1.9, roughness:1, fill:'#fbbf2410', fillStyle:'solid' }));
+    makeTxt(svg, 430, 170, '📉 SUMMARISE AS IT AGES', '#fcd34d', 9.6, 800);
+    makeTxt(svg, 430, 186, 'one dot / minute → one / hour', '#94a3b8', 8.2, 600);
+    makeTxt(svg, 430, 201, 'downsampling — keep shape, lose detail', '#fcd34d', 8, 700);
+
+    // shred / retention
+    svg.appendChild(rs.rectangle(580, 70, 270, 60, { stroke:'#94a3b8', strokeWidth:1.9, roughness:1, fill:'#47556910', fillStyle:'solid' }));
+    makeTxt(svg, 715, 90, '🗑️ SHRED THE WHOLE CHART', '#cbd5e1', 9.6, 800);
+    makeTxt(svg, 715, 106, 'past the retention horizon', '#94a3b8', 8.2, 600);
+    makeTxt(svg, 715, 121, 'drop the chunk (O(1)) — not row-by-row', '#cbd5e1', 8, 700);
+    arrow(svg, rs, 545, 100, 578, 100, '#94a3b8');
+    arrow(svg, rs, 545, 180, 700, 132, '#fcd34d', true);
+
+    // tags / directory
+    svg.appendChild(rs.rectangle(580, 150, 270, 60, { stroke:'#7dd3fc', strokeWidth:1.9, roughness:1, fill:'#38bdf80c', fillStyle:'solid' }));
+    makeTxt(svg, 715, 170, '🏷️ FIND A MONITOR BY ITS LABELS', '#7dd3fc', 9.2, 800);
+    makeTxt(svg, 715, 186, 'ward + bed + shift (tags) → inverted index', '#94a3b8', 7.8, 600);
+    makeTxt(svg, 715, 201, 'the directory of all label combinations', '#7dd3fc', 8, 700);
+
+    // cardinality danger band
+    svg.appendChild(rs.rectangle(60, 250, 760, 56, { stroke:'#fb7185', strokeWidth:2, roughness:1, fill:'#fb718512', fillStyle:'solid' }));
+    makeTxt(svg, 440, 272, '☠️ THE WARD-KILLER: label by something UNBOUNDED (every patient\'s exact arrival instant)', '#fca5a5', 11, 800);
+    makeTxt(svg, 440, 292, '→ every admission becomes a brand-new, never-repeating monitor → the directory explodes into millions = CARDINALITY', '#94a3b8', 9, 600);
+
+    makeTxt(svg, 440, 338, 'A wall of append-only (timestamp, value) lines found by tags: recent data full-detail in memory, older data compressed into immutable chunks,', '#cbd5e1', 9.3, 700);
+    makeTxt(svg, 440, 356, 'then summarised coarser and coarser, and finally shredded a whole chunk at a time. One deadly rule: never label by something unbounded.', '#86efac', 9.1, 700);
+    makeTxt(svg, 440, 374, 'That ward is a time series database — specialised entirely around the assumption that data only flows forward in time.', '#7dd3fc', 9.1, 700);
+  }
+
+  // ── DIAGRAM 2: the TSDB write/query path ──────────────────────────────
+  function drawArchDiagram(){
+    var svg = $('arch-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+
+    makeTxt(svg, 440, 24, 'THE TSDB WRITE / QUERY PATH — APPEND → COMPRESS → PRUNE → ROLL UP → DROP', '#e2e8f0', 13.5, 800);
+
+    // incoming points
+    svg.appendChild(rs.rectangle(30, 60, 110, 56, { stroke:'#64748b', strokeWidth:1.7, roughness:1, fill:'#64748b08', fillStyle:'solid' }));
+    makeTxt(svg, 85, 82, '📈 POINTS', '#cbd5e1', 10.5, 800);
+    makeTxt(svg, 85, 99, '(ts, value){tags}', '#94a3b8', 7.6, 600, true);
+
+    // WAL
+    svg.appendChild(rs.rectangle(170, 60, 110, 56, { stroke:'#86efac', strokeWidth:1.8, roughness:1, fill:'#22c55e0c', fillStyle:'solid' }));
+    makeTxt(svg, 225, 82, '📝 WAL', '#86efac', 10.5, 800);
+    makeTxt(svg, 225, 99, 'durable append', '#94a3b8', 7.8, 600);
+    arrow(svg, rs, 140, 88, 168, 88, '#64748b');
+
+    // head block
+    svg.appendChild(rs.rectangle(310, 60, 120, 56, { stroke:'#fca5a5', strokeWidth:1.9, roughness:1, fill:'#fb718510', fillStyle:'solid' }));
+    makeTxt(svg, 370, 82, '🔥 HEAD (RAM)', '#fca5a5', 9.6, 800);
+    makeTxt(svg, 370, 99, 'recent, uncompressed', '#94a3b8', 7.4, 600);
+    arrow(svg, rs, 280, 88, 308, 88, '#86efac');
+
+    // immutable compressed chunks
+    var cx = [470, 560, 650];
+    cx.forEach(function(x, i){
+      svg.appendChild(rs.rectangle(x, 60, 78, 56, { stroke:'#fcd34d', strokeWidth:1.7, roughness:1, fill:'#fbbf2410', fillStyle:'solid' }));
+      makeTxt(svg, x+39, 80, '🧊 chunk', '#fcd34d', 8.4, 800);
+      makeTxt(svg, x+39, 94, 't'+(i+1), '#94a3b8', 7.6, 600, true);
+      makeTxt(svg, x+39, 108, 'immutable', '#94a3b8', 6.6, 600);
+    });
+    makeTxt(svg, 560, 132, 'IMMUTABLE, COMPRESSED (Δ-of-Δ + XOR) — partitioned by time window', '#fcd34d', 8.4, 700);
+    arrow(svg, rs, 430, 88, 468, 88, '#fcd34d');
+    makeTxt(svg, 449, 78, 'flush', '#fcd34d', 7, 700);
+
+    // object storage cold
+    svg.appendChild(rs.rectangle(740, 60, 110, 56, { stroke:'#7dd3fc', strokeWidth:1.6, roughness:1, fill:'#38bdf80a', fillStyle:'solid' }));
+    makeTxt(svg, 795, 80, '☁️ OBJECT', '#7dd3fc', 9, 800);
+    makeTxt(svg, 795, 95, 'STORE (cold)', '#7dd3fc', 8.4, 800);
+    makeTxt(svg, 795, 109, 'old rollups', '#94a3b8', 7, 600);
+    arrow(svg, rs, 728, 88, 738, 88, '#7dd3fc', true);
+
+    // inverted index on tags
+    svg.appendChild(rs.rectangle(230, 180, 420, 66, { stroke:'#c4b5fd', strokeWidth:1.9, roughness:1, fill:'#a78bfa10', fillStyle:'solid' }));
+    makeTxt(svg, 440, 202, '🏷️ INVERTED INDEX ON TAGS', '#c4b5fd', 10.5, 800);
+    makeTxt(svg, 440, 219, 'region=eu → {series…}   host=web-3 → {series…}', '#cbd5e1', 8.2, 700, true);
+    makeTxt(svg, 440, 236, 'size = PRODUCT of all tag value counts  ← this is where cardinality bites', '#fca5a5', 8.2, 700);
+    arrow(svg, rs, 370, 118, 420, 178, '#c4b5fd', true);
+    arrow(svg, rs, 560, 118, 500, 178, '#c4b5fd', true);
+
+    // query engine
+    svg.appendChild(rs.rectangle(30, 180, 170, 66, { stroke:'#38bdf8', strokeWidth:1.8, roughness:1, fill:'#38bdf80c', fillStyle:'solid' }));
+    makeTxt(svg, 115, 202, '🔎 QUERY', '#7dd3fc', 10.5, 800);
+    makeTxt(svg, 115, 218, 'range + tag filter', '#94a3b8', 7.8, 600);
+    makeTxt(svg, 115, 234, 'avg / rate / p99 over buckets', '#7dd3fc', 7.4, 700);
+    arrow(svg, rs, 200, 213, 228, 213, '#38bdf8');
+
+    // downsampling + retention band
+    svg.appendChild(rs.rectangle(90, 290, 700, 50, { stroke:'#fcd34d', strokeWidth:1.8, roughness:1, fill:'#fbbf2410', fillStyle:'solid' }));
+    makeTxt(svg, 440, 311, '📉 DOWNSAMPLER: old chunks → 1-min → 1-hour rollups   ·   🗑️ RETENTION: drop chunks past the horizon (O(1))', '#fcd34d', 9.4, 800);
+    makeTxt(svg, 440, 328, 'recent & fine on SSD · older & coarse on cheap storage · expired = whole chunk deleted, never a row-by-row DELETE', '#94a3b8', 8.4, 600);
+
+    makeTxt(svg, 440, 372, 'Writes are sequential appends into immutable time-chunks (no live B-tree to thrash); range queries prune to just the chunks in the window,', '#cbd5e1', 9.3, 700);
+    makeTxt(svg, 440, 390, 'filtered through the tag index; old data is rolled coarser and dropped whole. Every step is a payoff of "data only flows forward in time."', '#86efac', 9.1, 700);
+    makeTxt(svg, 440, 414, 'The inverted index is the one place point-volume doesn\'t matter but the PRODUCT of tag counts does — guard it, or cardinality kills you.', '#fca5a5', 9.1, 700);
+  }
+
+  // ── DIAGRAM 3: compression ────────────────────────────────────────────
+  function drawCompressDiagram(){
+    var svg = $('compress-diagram');
+    if (!svg || typeof rough === 'undefined') return;
+    var rs = rough.svg(svg);
+    makeTxt(svg, 440, 24, 'DELTA-OF-DELTA + XOR — TURNING A REGULAR SIGNAL INTO ALMOST NOTHING', '#e2e8f0', 13.5, 800);
+
+    // Timestamps row
+    makeTxt(svg, 60, 58, '⏱ TIMESTAMPS (a regular 10s beat)', '#86efac', 10.5, 800, false, 'start');
+    var tsVals = ['10:00:00','10:00:10','10:00:20','10:00:30'];
+    tsVals.forEach(function(v,i){
+      svg.appendChild(rs.rectangle(60+i*120, 70, 108, 32, { stroke:'#64748b', strokeWidth:1.5, roughness:1, fill:'#64748b08', fillStyle:'solid' }));
+      makeTxt(svg, 114+i*120, 90, v, '#cbd5e1', 9, 700, true);
+    });
+    // delta
+    makeTxt(svg, 60, 128, 'delta →', '#94a3b8', 8.6, 700, false, 'start');
+    ['+10s','+10s','+10s'].forEach(function(v,i){
+      svg.appendChild(rs.rectangle(130+i*120, 114, 80, 26, { stroke:'#fcd34d', strokeWidth:1.4, roughness:1, fill:'#fbbf2410', fillStyle:'solid' }));
+      makeTxt(svg, 170+i*120, 131, v, '#fcd34d', 8.6, 700, true);
+    });
+    // delta-of-delta
+    makeTxt(svg, 60, 166, 'Δ-of-Δ →', '#94a3b8', 8.6, 700, false, 'start');
+    ['0','0'].forEach(function(v,i){
+      svg.appendChild(rs.rectangle(195+i*120, 152, 56, 26, { stroke:'#86efac', strokeWidth:1.6, roughness:1, fill:'#22c55e14', fillStyle:'solid' }));
+      makeTxt(svg, 223+i*120, 169, v, '#86efac', 9.5, 800, true);
+    });
+    makeTxt(svg, 560, 165, '→ a run of zeros → ~1 BIT each', '#86efac', 9.5, 800, false, 'start');
+
+    // divider
+    svg.appendChild(rs.line(60, 192, 820, 192, { stroke:'#334155', strokeWidth:1, roughness:0.8, strokeLineDash:[6,6] }));
+
+    // Values row
+    makeTxt(svg, 60, 218, '📊 VALUES (slow drift — XOR adjacent floats)', '#7dd3fc', 10.5, 800, false, 'start');
+    var vals = ['72.0','72.1','72.0','72.2'];
+    vals.forEach(function(v,i){
+      svg.appendChild(rs.rectangle(60+i*120, 230, 108, 32, { stroke:'#64748b', strokeWidth:1.5, roughness:1, fill:'#64748b08', fillStyle:'solid' }));
+      makeTxt(svg, 114+i*120, 250, v, '#cbd5e1', 9, 700, true);
+    });
+    makeTxt(svg, 60, 288, 'XOR →', '#94a3b8', 8.6, 700, false, 'start');
+    ['000…1010…0','000…0110…0','000…1110…0'].forEach(function(v,i){
+      svg.appendChild(rs.rectangle(130+i*120, 274, 108, 26, { stroke:'#7dd3fc', strokeWidth:1.5, roughness:1, fill:'#38bdf810', fillStyle:'solid' }));
+      makeTxt(svg, 184+i*120, 291, v, '#7dd3fc', 7.6, 700, true);
+    });
+    makeTxt(svg, 500, 288, '→ mostly zero bits → keep only the few meaningful ones (~1–2 B)', '#7dd3fc', 8.6, 800, false, 'start');
+
+    // result band
+    svg.appendChild(rs.rectangle(90, 318, 700, 44, { stroke:'#86efac', strokeWidth:1.9, roughness:1, fill:'#22c55e10', fillStyle:'solid' }));
+    makeTxt(svg, 440, 338, '✅ 16-byte raw point (8B ts + 8B float)  →  ~1.5 bytes compressed  ≈  10× smaller', '#86efac', 10.5, 800);
+    makeTxt(svg, 440, 354, 'the ratio is a direct read-out of the signal\'s regularity: irregular timing and jumpy values erase the win', '#94a3b8', 8.4, 600);
+  }
+
+  function drawAll(){ drawAnchorDiagram(); drawArchDiagram(); drawCompressDiagram(); }
+  if (document.readyState === 'complete' || document.readyState === 'interactive') {
+    setTimeout(drawAll, 0);
+  } else {
+    document.addEventListener('DOMContentLoaded', drawAll);
+  }
+
+  // initial widget render
+  buildSignalPills();
+  renderCompress();
+  $('ret-range').addEventListener('input', renderRetention);
+  renderRetention();
+  buildCardTags();
+  renderCardinality();
+})();
+</script>
+
+</body>
+</html>
